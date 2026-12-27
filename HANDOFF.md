@@ -36,6 +36,12 @@
   - Verified `fraud_engine` exports (`analyze`, `score_transactions`, `ALERT_THRESHOLD=70`), `python -m pytest backend/tests -v` (19 passed), and `fraud_engine` unit tests (8 passed).
   - Live `uvicorn` smoke check: `GET /health` -> `fraud_engine_connected: true`, `risk_scale: "0-100"`, `alert_threshold: 70`; `POST /api/analyze` (`use_sample: true`) -> `job_6cae11c23f3a`, 12 tx, 6 accounts, 8 flagged, `max_risk=100`, `total_amount=463900.0`, 10 edges, reason codes include `CYCLE_RETURN`, `PASS_THROUGH_SOURCE`, `PASS_THROUGH_TRANSIT`, `STRUCTURING_THRESHOLD`, `NIGHT_OPERATION`, `NEW_ACCOUNT_HIGH_VALUE`, `NORMAL_ACTIVITY`.
   - No changes to `frontend/` or `contracts/api.json`.
+- **[Results Export & Core Verification]**
+  - Verified live `uvicorn` on real `fraud_engine/`: `GET /health` (`fraud_engine_connected: true`, `risk_scale: "0-100"`, `alert_threshold: 70`), `POST /api/analyze` (`use_sample: true`, `job_6cae11c23f3a`, 12 tx, 6 accounts, 8 flagged), `GET /api/results.csv`, and `POST /api/results/save` (`status: "saved"`, `rows: 12`, `flagged_transactions: 8`, `alert_threshold: 70`).
+  - Verified `results.csv` format strictly `transaction_id,risk_score` (UTF-8 without BOM, 158 bytes for sample), 100% 1-to-1 match with `POST /api/analyze` scores and flagged count (`>= 70`); temporary `results.csv` deleted after verification.
+  - Verified `python -m pytest backend/tests -v` (19 passed) and synthetic 1000-row `CASE.md` CSV pipeline (`0.081s`, 1000 rows, 119 accounts, 32 flagged, `max_risk=95`, exact `results.csv` match).
+  - Final demo file location: place the organizers' 1000-row CSV at root `transactions.csv` (per `CASE.md` §3) or `contracts/sample_transactions.csv`; generate final root `results.csv` with `python -m backend.results_exporter transactions.csv --output results.csv`. No changes to `contracts/api.json` or `frontend/`.
+- **[Root README]** Created root `README.md` covering architecture (`backend/`, `fraud_engine/`, `frontend/` pending integration), zero-to-running setup & tests, demo data priority and exact `results.csv` generation commands (UTF-8 without BOM, threshold 70), ethics/limitations, and the Dec 29 23:59 submission checklist. No changes to `backend/`, `fraud_engine/`, `frontend/`, or `contracts/api.json`.
 
 ## Active Risks / Assumptions
 - CORS must be enabled on `backend/` for local frontend dev.
