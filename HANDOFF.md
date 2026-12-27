@@ -47,6 +47,10 @@
   - Stats via `backend/csv_loader.py` + real `fraud_engine/` (`0.038s`): 1000 tx, 160 accounts, 920 edges, total volume `28,289,750.00 KZT`, `max_risk_score=100`; levels `low=915 (91.5%)`, `medium=29 (2.9%)`, `high=56 (5.6%)`; `NORMAL_ACTIVITY=888 (88.8%)`.
   - All 9 `fraud_engine` rules covered: `STRUCTURING_THRESHOLD=68`, `NIGHT_OPERATION=60`, `CYCLE_RETURN=21`, `AMOUNT_SPIKE=21`, `BURST_TRANSFERS=19`, `PASS_THROUGH_TRANSIT=17`, `NEW_ACCOUNT_HIGH_VALUE=16`, `FAN_IN_RECEIVER=10`, `PASS_THROUGH_SOURCE=7` (plus benign false-positive & 2-hop refund examples).
   - Verified: `load_sample_csv_bytes` selects `contracts/sample_transactions.csv`, `GET /health` reports `sample_file_present: true` & `fraud_engine_connected: true`, `python -m pytest backend/tests -v` (19 passed). No changes to `backend/`, `fraud_engine/`, `frontend/`, or `contracts/api.json`.
+- **[Root results.csv Generated]**
+  - Generated root `results.csv` (`10,162` bytes, UTF-8 without BOM) from `contracts/sample_transactions.csv` via `python -m backend.results_exporter contracts/sample_transactions.csv --output results.csv`.
+  - Verified format strictly `transaction_id,risk_score`, `1000` rows (`T000001`..`T001000`), `flagged >= 70`: **56**, `max_risk_score`: **100**, and **100% 1-to-1 match** with `POST /api/analyze` (`use_sample: true`) across all 1000 rows (e.g., `T000001=0`, `T000131=45`, `T000061=90`, `T000062=100`).
+  - Core stack (`backend/` + `fraud_engine/` + 1000-row `contracts/sample_transactions.csv` + root `results.csv` + root `README.md`) is ready for `frontend/` merge/integration. No changes to `backend/`, `fraud_engine/`, `frontend/`, or `contracts/api.json`.
 
 ## Active Risks / Assumptions
 - CORS must be enabled on `backend/` for local frontend dev.
