@@ -1,7 +1,7 @@
 # HANDOFF.md
 
 ## Current State
-- Status: Backend updated for `CASE.md` (`0..100` risk scale, dual CSV schema, `results.csv` export) with `contracts/api.json` v0.1.0 untouched.
+- Status: `fraud_engine/` merged into `main` and connected to `backend/` (`fraud_engine_connected: true`, `0..100` risk scale, alert threshold `70`); `contracts/api.json` v0.1.0 untouched.
 - Sample data: `contracts/sample_transactions.csv` and root `transactions.csv` (pending; backend falls back to `backend/sample_data.py` in `CASE.md` format automatically).
 
 ## Log
@@ -31,7 +31,12 @@
   - Checked `origin/feat/fraud-engine` (`8265d0f`): `fraud_engine/` is not merged into `main` yet (`fraud_engine_connected: false` on `main`), but its `analyze`/`score_transactions` interface (`0..100`, `low`/`medium`/`high`, 1–3 Russian `reasons` including `CYCLE_RETURN`, `PASS_THROUGH_SOURCE`, `NORMAL_ACTIVITY`) is verified compatible with `backend/engine_adapter.py`.
   - Hardened `backend/engine_adapter.py`: `REPO_ROOT` `sys.path` safety, `try/except` fallback on engine import/runtime/shape errors, alias & metadata backfill (`sender_account`/`receiver_account`, `transaction_id`/`tx_id`), `risk_score` clamping + `risk_level` sync, strict 1–3 `reasons` normalization on transactions and accounts, and dict-response normalization.
   - Verified: `python -m pytest backend/tests -v` (19 passed) + live `uvicorn` smoke check (`GET /health` -> `fraud_engine_connected: false`, `POST /api/analyze` `use_sample: true` -> `job_6cae11c23f3a`, 12 tx, 6 accounts, 4 flagged, max_risk=100). No changes to `contracts/api.json`.
+- **[Integration: fraud_engine + backend]**
+  - Merged `origin/feat/fraud-engine` (`8265d0f`) into `main` (`21c99c9`), preserving full `HANDOFF.md` history from both branches.
+  - Verified `fraud_engine` exports (`analyze`, `score_transactions`, `ALERT_THRESHOLD=70`), `python -m pytest backend/tests -v` (19 passed), and `fraud_engine` unit tests (8 passed).
+  - Live `uvicorn` smoke check: `GET /health` -> `fraud_engine_connected: true`, `risk_scale: "0-100"`, `alert_threshold: 70`; `POST /api/analyze` (`use_sample: true`) -> `job_6cae11c23f3a`, 12 tx, 6 accounts, 8 flagged, `max_risk=100`, `total_amount=463900.0`, 10 edges, reason codes include `CYCLE_RETURN`, `PASS_THROUGH_SOURCE`, `PASS_THROUGH_TRANSIT`, `STRUCTURING_THRESHOLD`, `NIGHT_OPERATION`, `NEW_ACCOUNT_HIGH_VALUE`, `NORMAL_ACTIVITY`.
+  - No changes to `frontend/` or `contracts/api.json`.
 
 ## Active Risks / Assumptions
 - CORS must be enabled on `backend/` for local frontend dev.
-- If `fraud_engine/` is not wired yet, `backend/` should return deterministic placeholder scores with `reasons: []` so UI integration never blocks.
+- `fraud_engine/` is now wired into `main`; `backend/engine_adapter.py` retains a deterministic explainable fallback only if engine execution fails or returns invalid data.
