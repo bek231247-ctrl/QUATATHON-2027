@@ -1,0 +1,83 @@
+@import "tailwindcss";
+@import "@fontsource-variable/sofia-sans";
+@import "@fontsource-variable/sofia-sans-condensed";
+
+@theme {
+  --font-sans: "Sofia Sans Variable", "Segoe UI", sans-serif;
+  --font-display: "Sofia Sans Condensed Variable", "Arial Narrow", sans-serif;
+
+  /* Midnight room, sky blue and gold: the colours of the flag, after dark. */
+  --color-room: #0a1130;
+  --color-room-deep: #060b22;
+  --color-room-lift: #18245a;
+  --color-room-line: #2a3a78;
+  --color-room-text: #f3f6ff;
+  --color-room-soft: #aab8e0;
+
+  /* Panels lie one step above the room. */
+  --color-paper: #101a44;
+  --color-paper-dim: #1a2760;
+  --color-ink: #f3f6ff;
+  --color-ink-soft: #aab8e0;
+  --color-rule: #2a3a78;
+
+  /* Gold is money. Sky blue is the team's own signal and the selection. */
+  --color-money: #ffc83d;
+  --color-sky: #45d0ea;
+  --color-high: #ff5d73;
+}
+
+@layer base {
+  html { color-scheme: dark; font-variant-numeric: tabular-nums; background: var(--color-room); color: var(--color-room-text); }
+  body { min-height: 100vh; line-height: 1.45; }
+  h1, h2, h3 { font-family: var(--font-display); font-weight: 800; line-height: 1.12; text-wrap: balance; }
+  button, summary, select { cursor: pointer; }
+  button:disabled { cursor: default; }
+  :focus-visible { outline: 3px solid var(--color-sky); outline-offset: 2px; }
+}
+
+@layer components {
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: .5rem; min-height: 2.5rem; padding: 0 1rem;
+    border-radius: .6rem; border: 1px solid #4a5fae; background: #18245a99; font-weight: 700; white-space: nowrap;
+    transition: background-color .15s, border-color .15s, transform .1s;
+  }
+  .btn:hover:not(:disabled) { background: #24347c; border-color: var(--color-sky); }
+  .btn:active:not(:disabled) { transform: translateY(1px); }
+  .btn:disabled { opacity: .5; }
+  .btn-main { background: var(--color-money); border-color: var(--color-money); color: #2a1e02; }
+  .btn-main:hover:not(:disabled) { background: #ffd970; border-color: #ffd970; }
+  .btn-done { background: transparent; border-color: var(--color-money); color: var(--color-money); }
+  .panel { background: var(--color-paper); border: 1px solid #223071; border-radius: 1rem; }
+  .field {
+    min-height: 2.5rem; padding: 0 .7rem; border-radius: .6rem; border: 1px solid #4a5fae; background: var(--color-room-deep); color: var(--color-ink); min-width: 0;
+  }
+  .field::placeholder { color: #8d9dcc; }
+  .field option { background: var(--color-paper); }
+  .textlink { text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+  .textlink:hover { text-decoration-thickness: 2px; }
+  .paper .textlink { color: #8fdff0; }
+  .scroll-dark { scrollbar-color: #4a5fae transparent; }
+}
+
+/* Money route diagram */
+.route text { fill: var(--color-room-text); font-size: 15px; font-weight: 600; }
+.route .tick { fill: var(--color-room-soft); font-size: 14px; font-weight: 500; }
+.route .hold { fill: var(--color-room-soft); font-size: 13.5px; font-weight: 500; }
+.route .amount { paint-order: stroke; stroke: var(--color-room-deep); stroke-width: 5px; stroke-linejoin: round; }
+.route .lane line { stroke: var(--color-room-line); }
+.route [role="button"] { cursor: pointer; }
+.route .lane[role="button"]:hover text { text-decoration: underline; }
+.route .flow { stroke: var(--color-money); stroke-linecap: round; }
+.route .joint, .route .head { fill: var(--color-money); }
+.route .stop { fill: var(--color-room-deep); stroke: var(--color-money); stroke-width: 2.5; }
+.route .hit { stroke: transparent; stroke-width: 24; }
+.route .leg[role="button"]:hover .flow { stroke: #ffe7a6; }
+
+/* Rows arrive one after another when the list opens, not again on every scroll. */
+@keyframes row-in { from { opacity: 0; transform: translateX(-14px); } }
+.row-in { animation: row-in .32s ease-out backwards; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after { animation-duration: .01ms !important; animation-delay: 0s !important; transition-duration: .01ms !important; }
+}

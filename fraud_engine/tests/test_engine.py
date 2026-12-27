@@ -4,7 +4,8 @@ import random
 import time
 import unittest
 
-from fraud_engine import ALERT_THRESHOLD, score_transactions
+from fraud_engine import ALERT_THRESHOLD, analyze, score_transactions
+from fraud_engine.evaluate import evaluate
 
 
 def tx(n, stamp, src, dst, amount, age=365):
@@ -64,6 +65,51 @@ class EngineTest(unittest.TestCase):
         rows = [tx(n, f"1{n}:00:00", "A", f"B{n}", 1000) for n in range(3)]
         out = score_transactions(rows + [tx(9, "15:00:00", "A", "C", 9000)])
         self.assertIn("AMOUNT_SPIKE", codes(out[-1]))
+
+    def test_collector_cash_out_is_found(self):
+        rows = [tx(n, f"10:{n}0:00", f"P{n}", "HUB", 49000 + n * 100) for n in range(5)]
+        out = score_transactions(rows + [tx(9, "13:00:00", "HUB", "X", 245000)])
+        self.assertIn("COLLECT_AND_FORWARD", codes(out[-1]))
+        # The first payer is as suspicious as the last one.
+        self.assertIn("FAN_IN_RECEIVER", codes(out[0]))
+        self.assertEqual(out[0]["risk_level"], out[4]["risk_level"])
+
+    def test_three_leg_chain_alerts_but_salary_and_rent_do_not(self):
+        chain = score_transactions([
+            tx(1, "10:00:00", "A", "B", 300000),
+            tx(2, "10:30:00", "B", "C", 297000),
+            tx(3, "11:00:00", "C", "D", 294000),
+        ])
+        for row in chain:
+            self.assertIn("RELAY_CHAIN", codes(row))
+            self.assertGreaterEqual(row["risk_score"], ALERT_THRESHOLD)
+        rent = score_transactions([
+            tx(1, "10:00:00", "EMPLOYER", "A", 260000),
+            tx(2, "10:30:00", "A", "LANDLORD", 240000),
+        ])
+        for row in rent:
+            self.assertLess(row["risk_score"], ALERT_THRESHOLD)
+
+    def test_city_and_channel_never_change_scores(self):
+        rows = [tx(n, f"0{n % 6}:00:00", f"A{n % 5}", f"B{n % 7}", 1000 * n + 500) for n in range(40)]
+        moved = [{**row, "city": "Актобе", "channel": "atm"} for row in rows]
+        self.assertEqual(
+            [r["risk_score"] for r in score_transactions(rows)],
+            [r["risk_score"] for r in score_transactions(moved)],
+        )
+
+    def test_counterparty_does_not_inherit_full_risk(self):
+        rows = [tx(n, f"1{n}:00:00", "A", f"B{n}", 1000) for n in range(4)]
+        result = analyze(rows + [tx(9, "02:00:00", "A", "SHOP", 49900)])
+        accounts = {a["account_id"]: a for a in result["accounts"]}
+        self.assertLess(accounts["SHOP"]["risk_score"], accounts["A"]["risk_score"])
+        for account in accounts.values():
+            self.assertTrue(1 <= len(account["reasons"]) <= 3)
+
+    def test_quality_does_not_regress(self):
+        result = evaluate(seeds=range(500, 503))
+        self.assertGreater(result["precision"], 0.85)
+        self.assertGreater(result["recall"], 0.85)
 
     def test_order_shape_and_determinism(self):
         rows = [tx(2, "11:00:00", "B", "C", 10), tx(1, "10:00:00", "A", "B", 10)]
