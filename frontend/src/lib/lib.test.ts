@@ -1,15 +1,15 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { ContractError, toContract } from "../api/adapter";
+import { communitiesFromTransactions, ContractError, toContract } from "../api/adapter";
 import { httpError } from "../api/client";
 import mock from "../api/mock/analyze.json";
 import type { Transaction } from "../api/types";
 import { chainLayout, openCase } from "./case";
 import { checkText, COLUMNS } from "./csv";
-import { accountNote, cell, reportRows, resultsCsv } from "./export";
+import { accountNote, accountReportJson, accountReportMarkdown, cell, localAssistantDraft, reportRows, resultsCsv } from "./export";
 import { applyFilters, NO_FILTERS } from "./filters";
 import { duration, parseTime, plural } from "./format";
-import { around, chainGraph } from "./network";
+import { around, chainGraph, communityGraph } from "./network";
 import { needsEthicsWarning } from "./risk";
 
 const reply = toContract(mock);
@@ -127,4 +127,36 @@ it("formats Russian counts and times", () => {
   expect([1, 3, 5, 11, 21].map((n) => plural(n, "счёт", "счёта", "счетов")).join()).toBe("счёт,счёта,счетов,счетов,счёт");
   expect(duration(65 * 60_000)).toBe("1\u00a0ч 5\u00a0мин");
   expect(parseTime("2026-11-14 03:12:45")).toBe(Date.UTC(2026, 10, 14, 3, 12, 45));
+});
+
+describe("analyst features", () => {
+  it("groups linked high-risk accounts into communities and builds a subgraph", () => {
+    const communities = communitiesFromTransactions(reply.transactions, reply.accounts);
+    expect(communities.length).toBeGreaterThan(0);
+    expect(communities.some((comm) => comm.has_cycle)).toBe(true);
+    const sub = communityGraph(c, communities[0]);
+    expect(sub.nodes.length).toBe(communities[0].size);
+    for (const l of sub.links) {
+      expect(communities[0].accounts).toContain(l.from);
+      expect(communities[0].accounts).toContain(l.to);
+    }
+  });
+
+  it("produces an ethical draft explanation and Markdown/JSON account reports", () => {
+    const review = { status: "in_review" as const, note: "Проверить назначение платежа" };
+    const draft = localAssistantDraft(c, "ACC0104", review);
+    expect(draft.is_draft).toBe(true);
+    expect(draft.disclaimer).toContain("решение");
+    expect(draft.summary).not.toMatch(/заблок|винов|преступник|мошенник/i);
+    expect(draft.summary).toContain("Проверить назначение платежа");
+
+    const md = accountReportMarkdown(c, "ACC0104", review, draft.summary);
+    expect(md).toContain("# Отчёт по счёту ACC0104 (черновик)");
+    expect(md).toContain("На проверке");
+
+    const json = JSON.parse(accountReportJson(c, "ACC0104", review, draft.summary));
+    expect(json.is_draft).toBe(true);
+    expect(json.review).toEqual(review);
+    expect(json.account.id).toBe("ACC0104");
+  });
 });

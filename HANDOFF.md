@@ -78,7 +78,25 @@
   - Documented Node.js 22.18+ `frontend/` verification commands (`npm install`, `npm test`, `npm run build`, optional `npm run make-mock`), repo URL, video timeline (≤ 3 min), and 5-page PDF structure in `README.md`.
   - Re-verified `python -m pytest backend/tests -v` (**19 passed**), `fraud_engine/tests` (**13 passed**), and root `results.csv` integrity (1000 rows, 45 flagged `>= 70`, UTF-8 without BOM).
   - Pushed `main` to `origin/main` (`https://github.com/bek231247-ctrl/QUATATHON-2027`). Remaining only on a Node 22.18+ machine: `cd frontend && npm install && npm test && npm run build` (plus optional `npm run make-mock`), record video, and export PDF.
+- **[Analyst Features (`feat/analyst-features`)]**
+  - **Communities:** added `backend/communities.py` (BFS connected components over medium/high-risk & chain links: `CYCLE_RETURN`, `RELAY_CHAIN`, `COLLECT_AND_FORWARD`, `PASS_THROUGH_*`, `FAN_IN_RECEIVER`), additive optional `AnalyzeResponse.communities` + `AccountOut.community_id`, frontend fallback `communitiesFromTransactions` in `frontend/src/api/adapter.ts`, and `Сообщества` filter/color-highlight on `GraphScreen.tsx` + `CasePanel.tsx`. Verified on official `transactions.csv`: **9 communities** (`1` with cycle, `5` with relay).
+  - **AI Investigation Assistant:** added `backend/assistant.py` + `POST /api/assistant/explain-account` (optional OpenAI-compatible LLM via `LLM_API_KEY` / `OPENAI_API_KEY`, `LLM_API_URL`, `LLM_MODEL` with anonymized payload + ethics guardrail rejecting verdict/blocking words; deterministic Russian draft fallback if unset/offline). Wired «Объясни этот счёт» button in `frontend/src/components/CasePanel.tsx` with draft badge, disclaimer, clickable neighbor accounts & transaction IDs, copy, and local fallback.
+  - **Review Statuses & Account Report Export:** added persisted statuses (`Новое` / `На проверке` / `Ложная тревога`) synced with `marks` + short analyst note in `CaseContext.tsx`, shown in `CasePanel.tsx` and `OperationsScreen.tsx`, plus account report exports in `Markdown (.md)`, `JSON (.json)`, and printable PDF view (`Печать / PDF`).
+  - **Integrity & Contract:** `contracts/api.json` v0.1.0, `fraud_engine/`, and root `results.csv` untouched. Verified: `python -m pytest backend/tests -v` (**23 passed**), `fraud_engine/tests` (**13 passed**), live `uvicorn` (`results.csv` 1000 rows, **45 flagged `>= 70`**, 100% match with `POST /api/analyze`, `POST /api/assistant/explain-account` OK on `ACC0188`), ethics audit (`ETHICS_FORBIDDEN: NONE`).
+  - **To verify on Node.js 22.18+:** run `cd frontend && npm install && npm test && npm run build`, visually check `Сообщества` filter & halo highlight in `Граф`, test `Статус разбора` + `Заметка аналитика` + `Объясни этот счёт` + `.md`/`.json`/`Печать / PDF` export, and optionally run `npm run make-mock`.
 
 ## Active Risks / Assumptions
 - CORS must be enabled on `backend/` for local frontend dev.
 - `fraud_engine/` is now wired into `main`; `backend/engine_adapter.py` retains a deterministic explainable fallback only if engine execution fails or returns invalid data.
+
+## Node.js 22.18+ required
+Node.js / npm is not installed on the current Windows environment, so `frontend/` install/tests/build were NOT executed here. Run these commands on a machine with **Node.js 22.18+** before recording the final demo video:
+
+```powershell
+cd frontend
+npm install
+npm test
+npm run build
+# Опционально (при запущенном uvicorn на порту 8000): обновить мок для npm run dev:mock
+npm run make-mock
+```

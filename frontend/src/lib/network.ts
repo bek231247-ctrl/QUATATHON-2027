@@ -1,4 +1,4 @@
-import type { RiskLevel } from "../api/types";
+import type { Community, RiskLevel } from "../api/types";
 import { chainLayout, type Case, type CaseChain } from "./case";
 import { ALERT } from "./risk";
 
@@ -6,6 +6,7 @@ export interface GNode {
   id: string;
   score: number;
   level: RiskLevel;
+  community?: string | null;
   x?: number;
   y?: number;
   fx?: number;
@@ -27,7 +28,8 @@ export interface GData { nodes: GNode[]; links: GLink[] }
 
 function node(c: Case, id: string): GNode {
   const a = c.account.get(id);
-  return { id, score: a?.risk_score ?? 0, level: a?.level ?? "low" };
+  const comm = c.communityByAccount.get(id)?.community_id ?? a?.community_id ?? null;
+  return { id, score: a?.risk_score ?? 0, level: a?.level ?? "low", community: comm };
 }
 
 /** One link per direction between two accounts, transfers added up. */
@@ -79,5 +81,17 @@ export function chainGraph(c: Case, chain: CaseChain): GData {
       source: t.sender_account, target: t.receiver_account, from: t.sender_account, to: t.receiver_account,
       amount: t.amount, transfers: 1, risk: t.risk_score, curve: 0, step,
     })),
+  };
+}
+
+/** Subgraph containing every account and internal transfer of a detected community. */
+export function communityGraph(c: Case, community: Community): GData {
+  const members = new Set(community.accounts);
+  const links = collect(c, false);
+  const kept = [...links.values()].filter((l) => members.has(l.from) && members.has(l.to));
+  for (const l of kept) if (links.has(`${l.to}|${l.from}`)) l.curve = 0.22;
+  return {
+    nodes: community.accounts.map((id) => node(c, id)),
+    links: kept,
   };
 }
