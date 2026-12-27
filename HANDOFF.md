@@ -1,8 +1,8 @@
 # HANDOFF.md
 
 ## Current State
-- Status: Backend MVP ready (`POST /api/analyze`, `GET /health`); contracts frozen (v0.1.0).
-- Sample data: `contracts/sample_transactions.csv` (pending; backend falls back to `backend/sample_data.py` automatically).
+- Status: Backend updated for `CASE.md` (`0..100` risk scale, dual CSV schema, `results.csv` export) with `contracts/api.json` v0.1.0 untouched.
+- Sample data: `contracts/sample_transactions.csv` and root `transactions.csv` (pending; backend falls back to `backend/sample_data.py` in `CASE.md` format automatically).
 
 ## Log
 - **[Init]** Created `AGENTS.md`, `contracts/api.json`, and folder boundaries (`frontend/`, `fraud_engine/`, `backend/`).
@@ -14,6 +14,13 @@
   - Since `contracts/sample_transactions.csv` is still pending, `use_sample: true` falls back to `backend/sample_data.py` and switches to `contracts/sample_transactions.csv` automatically once committed.
   - Verified: `python -m pytest backend/tests -v` (11 passed) and live `uvicorn` smoke check on `127.0.0.1:8000` (`job_4ba3f59d4228`, 12 tx, 6 accounts, 10 edges).
   - Run: `python -m uvicorn backend.main:app --reload --port 8000`. No contract changes made.
+- **[Backend CASE.md Alignment]**
+  - Dual CSV schema auto-detection in `backend/csv_loader.py`: official `CASE.md` columns (`transaction_id`, `timestamp`, `sender_account`, `receiver_account`, `amount`, `channel`, `city`, `sender_account_age_days`, default `KZT`) + full backward compatibility with legacy v0.1.0 columns (`tx_id`, `from_account`, `to_account`, `currency`).
+  - Migrated `risk_score` to integer `0..100` (`low 0–39`, `medium 40–69`, `high 70–100`, alert threshold `70`) with 1–3 Russian `reasons` on both transactions and accounts in `backend/engine_adapter.py` (age/city/channel capped so they alone cannot produce `high` risk ≥ 70).
+  - Added `results.csv` exporter (`backend/results_exporter.py` CLI + `save_results_csv` helper), `GET /api/results.csv`, `POST /api/results/save`, and `POST /api/analyze?save_results=true` backed by an in-memory job cache (bounded to 20 jobs) so exported scores match UI/API exactly.
+  - **Contract note (proposal for `v0.2.0`):** `contracts/api.json` v0.1.0 was NOT edited directly. Backend now emits integer `risk_score` (`0..100`) and additive fields: `summary.total_amount`, `transactions[].transaction_id/channel/city/sender_account_age_days`, and `accounts[].risk_level/reasons`. Frontend/fraud_engine owners should align on these before freezing `v0.2.0`.
+  - Updated `backend/sample_data.py` to `CASE.md` format (`use_sample: true` checks `contracts/sample_transactions.csv` → `transactions.csv` → `backend/sample_data.py`).
+  - Verified: `python -m pytest backend/tests -v` (15 passed) and live `uvicorn` smoke check (`GET /health`, `POST /api/analyze`, `GET /api/results.csv`).
 
 ## Active Risks / Assumptions
 - CORS must be enabled on `backend/` for local frontend dev.

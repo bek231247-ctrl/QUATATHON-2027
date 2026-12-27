@@ -12,9 +12,18 @@ from pathlib import Path
 from typing import Any
 
 from backend.sample_data import FALLBACK_SAMPLE_CSV
-from backend.schemas import NormalizedTransaction, REQUIRED_COLUMNS
+from backend.schemas import (
+    CASE_REQUIRED_COLUMNS,
+    LEGACY_REQUIRED_COLUMNS,
+    NormalizedTransaction,
+)
 
 MAX_ROW_ERRORS = 20
+
+CASE_MARKER_COLUMNS = frozenset(
+    {"transaction_id", "sender_account", "receiver_account", "city", "sender_account_age_days"}
+)
+LEGACY_MARKER_COLUMNS = frozenset({"tx_id", "from_account", "to_account", "currency"})
 
 
 class CSVValidationError(ValueError):
@@ -62,10 +71,15 @@ def extract_multipart_file(body: bytes, content_type: str, field_name: str = "fi
 
 
 def load_sample_csv_bytes(repo_root: Path) -> tuple[bytes, str]:
-    """Load contracts/sample_transactions.csv if present, otherwise built-in fallback."""
+    """Load contract sample, root transactions.csv, or built-in CASE.md fallback."""
     contract_sample = repo_root / "contracts" / "sample_transactions.csv"
     if contract_sample.is_file():
         return contract_sample.read_bytes(), "contracts/sample_transactions.csv"
+
+    demo_sample = repo_root / "transactions.csv"
+    if demo_sample.is_file():
+        return demo_sample.read_bytes(), "transactions.csv"
+
     return FALLBACK_SAMPLE_CSV.encode("utf-8"), "backend/sample_data.py"
 
 
@@ -89,8 +103,27 @@ def _clean_optional(value: str | None) -> str | None:
     return stripped if stripped else None
 
 
+def _parse_non_negative_int(raw_value: str, field_name: str) -> int:
+    value = raw_value.strip()
+    if not value:
+        raise ValueError(f"{field_name} is required")
+    if value.startswith("-"):
+        raise ValueError(f"{field_name} must be a non-negative integer (got {value!r})")
+    if not value.isdigit():
+        raise ValueError(f"{field_name} must be a non-negative integer (got {value!r})")
+    return int(value)
+
+
+def _detect_schema(header_set: set[str]) -> tuple[str, tuple[str, ...]]:
+    if header_set & CASE_MARKER_COLUMNS:
+        return "case", CASE_REQUIRED_COLUMNS
+    if header_set & LEGACY_MARKER_COLUMNS:
+        return "legacy", LEGACY_REQUIRED_COLUMNS
+    return "case", CASE_REQUIRED_COLUMNS
+
+
 def parse_and_validate_csv(raw_bytes: bytes) -> list[NormalizedTransaction]:
-    """Decode, validate headers and rows, and return normalized transactions."""
+    """Decode, validate headers and rows (CASE.md or legacy schema), and normalize."""
     if not raw_bytes:
         raise CSVValidationError("CSV file is empty.")
 
@@ -110,14 +143,16 @@ def parse_and_validate_csv(raw_bytes: bytes) -> list[NormalizedTransaction]:
     reader.fieldnames = normalized_headers
 
     header_set = {h for h in normalized_headers if h}
-    missing_columns = [col for col in REQUIRED_COLUMNS if col not in header_set]
+    schema_format, required_columns = _detect_schema(header_set)
+    missing_columns = [col for col in required_columns if col not in header_set]
     if missing_columns:
         raise CSVValidationError(
             f"Missing required CSV columns: {', '.join(missing_columns)}.",
             details={
                 "missing_columns": missing_columns,
-                "required_columns": list(REQUIRED_COLUMNS),
+                "required_columns": list(required_columns),
                 "found_columns": [h for h in normalized_headers if h],
+                "detected_schema": schema_format,
             },
         )
 
@@ -125,7 +160,6 @@ def parse_and_validate_csv(raw_bytes: bytes) -> list[NormalizedTransaction]:
     row_errors: list[dict[str, Any]] = []
 
     for row_number, row in enumerate(reader, start=2):
-        # Skip completely blank lines (e.g. trailing empty lines)
         values_for_check = [
             v for k, v in row.items() if k is not None and isinstance(v, str)
         ]
@@ -134,28 +168,44 @@ def parse_and_validate_csv(raw_bytes: bytes) -> list[NormalizedTransaction]:
 
         row_issues: list[str] = []
 
-        tx_id = (row.get("tx_id") or "").strip()
+        tx_id = (row.get("transaction_id") or row.get("tx_id") or "").strip()
         if not tx_id:
-            row_issues.append("tx_id is required")
+            row_issues.append(
+                "transaction_id is required" if schema_format == "case" else "tx_id is required"
+            )
 
-        from_account = (row.get("from_account") or "").strip()
+        from_account = (row.get("sender_account") or row.get("from_account") or "").strip()
         if not from_account:
-            row_issues.append("from_account is required")
+            row_issues.append(
+                "sender_account is required"
+                if schema_format == "case"
+                else "from_account is required"
+            )
 
-        to_account = (row.get("to_account") or "").strip()
+        to_account = (row.get("receiver_account") or row.get("to_account") or "").strip()
         if not to_account:
-            row_issues.append("to_account is required")
+            row_issues.append(
+                "receiver_account is required"
+                if schema_format == "case"
+                else "to_account is required"
+            )
 
-        currency = (row.get("currency") or "").strip().upper()
-        if not currency:
-            row_issues.append("currency is required")
+        raw_currency = (row.get("currency") or "").strip().upper()
+        if schema_format == "case":
+            currency = raw_currency or "KZT"
+        else:
+            currency = raw_currency
+            if not currency:
+                row_issues.append("currency is required")
 
         raw_amount = (row.get("amount") or "").strip()
         amount = 0.0
         try:
             amount = float(raw_amount)
             if not math.isfinite(amount) or amount < 0:
-                row_issues.append(f"amount must be a finite non-negative number (got {raw_amount!r})")
+                row_issues.append(
+                    f"amount must be a finite non-negative number (got {raw_amount!r})"
+                )
         except ValueError:
             row_issues.append(f"amount is not a valid number (got {raw_amount!r})")
 
@@ -166,6 +216,30 @@ def parse_and_validate_csv(raw_bytes: bytes) -> list[NormalizedTransaction]:
         except ValueError:
             row_issues.append(f"timestamp is not valid ISO-8601 (got {raw_timestamp.strip()!r})")
 
+        channel = _clean_optional(row.get("channel"))
+        city = _clean_optional(row.get("city"))
+        raw_age = (row.get("sender_account_age_days") or "").strip()
+        sender_account_age_days: int | None = None
+
+        if schema_format == "case":
+            if not channel:
+                row_issues.append("channel is required")
+            if not city:
+                row_issues.append("city is required")
+            try:
+                sender_account_age_days = _parse_non_negative_int(
+                    raw_age, "sender_account_age_days"
+                )
+            except ValueError as exc:
+                row_issues.append(str(exc))
+        elif raw_age:
+            try:
+                sender_account_age_days = _parse_non_negative_int(
+                    raw_age, "sender_account_age_days"
+                )
+            except ValueError as exc:
+                row_issues.append(str(exc))
+
         if row_issues:
             if len(row_errors) < MAX_ROW_ERRORS:
                 row_errors.append({"row": row_number, "errors": row_issues})
@@ -174,12 +248,15 @@ def parse_and_validate_csv(raw_bytes: bytes) -> list[NormalizedTransaction]:
         transactions.append(
             NormalizedTransaction(
                 tx_id=tx_id,
+                transaction_id=tx_id,
                 timestamp=timestamp,
                 from_account=from_account,
                 to_account=to_account,
                 amount=amount,
                 currency=currency,
-                channel=_clean_optional(row.get("channel")),
+                channel=channel,
+                city=city,
+                sender_account_age_days=sender_account_age_days,
                 mcc=_clean_optional(row.get("mcc")),
                 description=_clean_optional(row.get("description")),
             )

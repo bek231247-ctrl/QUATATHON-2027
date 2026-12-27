@@ -1,16 +1,16 @@
-"""Fallback sample CSV used until contracts/sample_transactions.csv is added."""
+"""Fallback sample CSV matching CASE.md schema until contracts/sample_transactions.csv or transactions.csv is added."""
 
-FALLBACK_SAMPLE_CSV = """tx_id,timestamp,from_account,to_account,amount,currency,channel,mcc,description
-tx_001,2026-12-27T08:10:00Z,ACC_101,ACC_102,9500.00,KZT,mobile,4829,Transfer to ACC_102
-tx_002,2026-12-27T08:25:00Z,ACC_101,ACC_102,9700.00,KZT,mobile,4829,Transfer to ACC_102
-tx_003,2026-12-27T08:40:00Z,ACC_101,ACC_102,9800.00,KZT,mobile,4829,Transfer to ACC_102
-tx_004,2026-12-27T09:05:00Z,ACC_103,ACC_102,15000.00,KZT,web,6011,Incoming payment
-tx_005,2026-12-27T09:20:00Z,ACC_102,ACC_104,21000.00,KZT,web,4829,Pass-through transfer
-tx_006,2026-12-27T09:35:00Z,ACC_102,ACC_105,20500.00,KZT,api,4829,Payout batch
-tx_007,2026-12-27T10:00:00Z,ACC_104,ACC_105,19800.00,KZT,web,4829,Settlement leg 1
-tx_008,2026-12-27T10:15:00Z,ACC_105,ACC_106,19500.00,KZT,api,4829,Settlement leg 2
-tx_009,2026-12-27T10:30:00Z,ACC_106,ACC_104,19200.00,KZT,api,4829,Circular return
-tx_010,2026-12-27T11:00:00Z,ACC_103,ACC_106,4200.00,KZT,card,5411,Grocery purchase
-tx_011,2026-12-27T11:45:00Z,ACC_106,ACC_101,8800.00,KZT,mobile,4829,Reimbursement
-tx_012,2026-12-27T12:15:00Z,ACC_104,ACC_102,12500.00,KZT,web,4829,Top-up to hub
+FALLBACK_SAMPLE_CSV = """transaction_id,timestamp,sender_account,receiver_account,amount,channel,city,sender_account_age_days
+T000001,2026-11-14 03:12:45,ACC0001,ACC0002,49900,mobile,Актобе,12
+T000002,2026-11-14 03:25:10,ACC0001,ACC0002,49800,mobile,Актобе,12
+T000003,2026-11-14 03:40:00,ACC0001,ACC0002,49700,mobile,Актобе,12
+T000004,2026-11-14 04:05:30,ACC0003,ACC0002,52000,web,Алматы,5
+T000005,2026-11-14 04:20:15,ACC0002,ACC0004,49500,web,Астана,9
+T000006,2026-11-14 09:30:00,ACC0002,ACC0005,48500,web,Астана,9
+T000007,2026-11-14 10:00:00,ACC0004,ACC0005,47000,web,Алматы,180
+T000008,2026-11-14 10:20:00,ACC0005,ACC0006,46500,mobile,Шымкент,240
+T000009,2026-11-14 10:40:00,ACC0006,ACC0004,46000,mobile,Шымкент,240
+T000010,2026-11-14 13:15:00,ACC0003,ACC0006,4500,card,Алматы,365
+T000011,2026-11-14 14:30:00,ACC0006,ACC0001,12000,atm,Шымкент,240
+T000012,2026-11-14 16:45:00,ACC0004,ACC0002,8500,card,Алматы,180
 """

@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 import os
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from backend.csv_loader import (
@@ -18,14 +19,22 @@ from backend.csv_loader import (
     parse_and_validate_csv,
 )
 from backend.engine_adapter import analyze_transactions, is_fraud_engine_available
-from backend.schemas import AnalyzeResponse, CONTRACT_VERSION
+from backend.results_exporter import format_results_csv, save_results_csv
+from backend.schemas import ALERT_THRESHOLD, AnalyzeResponse, CONTRACT_VERSION
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+RESULTS_OUTPUT_PATH = REPO_ROOT / "results.csv"
+
+_MAX_CACHED_JOBS = 20
+_JOB_CACHE: OrderedDict[str, AnalyzeResponse] = OrderedDict()
 
 app = FastAPI(
     title="TRACE Lite Backend",
     version=CONTRACT_VERSION,
-    description="CSV ingestion, validation, aggregation, and fraud scoring API for TRACE Lite.",
+    description=(
+        "CSV ingestion, validation, aggregation, fraud scoring integration, and "
+        "results.csv export API for TRACE Lite."
+    ),
 )
 
 app.add_middleware(
@@ -37,14 +46,44 @@ app.add_middleware(
 )
 
 
+def _cache_job(result: AnalyzeResponse) -> None:
+    if result.job_id in _JOB_CACHE:
+        _JOB_CACHE.move_to_end(result.job_id)
+    _JOB_CACHE[result.job_id] = result
+    while len(_JOB_CACHE) > _MAX_CACHED_JOBS:
+        _JOB_CACHE.popitem(last=False)
+
+
+def _get_cached_job(job_id: str | None) -> AnalyzeResponse:
+    if not _JOB_CACHE:
+        raise HTTPException(
+            status_code=404,
+            detail={"error": "No analysis results available yet. Run POST /api/analyze first."},
+        )
+    if job_id is None:
+        return next(reversed(_JOB_CACHE.values()))
+    result = _JOB_CACHE.get(job_id)
+    if result is None:
+        raise HTTPException(
+            status_code=404,
+            detail={"error": f"Analysis job '{job_id}' not found."},
+        )
+    return result
+
+
 @app.get("/health")
 def health() -> dict[str, Any]:
     """Basic readiness and integration status endpoint."""
     return {
         "status": "ok",
         "version": CONTRACT_VERSION,
+        "risk_scale": "0-100",
+        "alert_threshold": ALERT_THRESHOLD,
         "fraud_engine_connected": is_fraud_engine_available(),
-        "sample_file_present": (REPO_ROOT / "contracts" / "sample_transactions.csv").is_file(),
+        "sample_file_present": (
+            (REPO_ROOT / "contracts" / "sample_transactions.csv").is_file()
+            or (REPO_ROOT / "transactions.csv").is_file()
+        ),
     }
 
 
@@ -77,8 +116,14 @@ def health() -> dict[str, Any]:
         }
     },
 )
-async def analyze(request: Request) -> AnalyzeResponse:
-    """Analyze uploaded CSV transactions or sample dataset."""
+async def analyze(
+    request: Request,
+    save_results: bool = Query(
+        default=False,
+        description="If true, also writes results.csv to the repository root.",
+    ),
+) -> AnalyzeResponse:
+    """Analyze uploaded CSV transactions (CASE.md or legacy schema) or sample dataset."""
     content_type = request.headers.get("content-type", "")
     media_type = content_type.split(";", 1)[0].strip().lower()
 
@@ -131,7 +176,68 @@ async def analyze(request: Request) -> AnalyzeResponse:
             detail={"error": err.message, **err.details},
         ) from err
 
-    return analyze_transactions(transactions)
+    response = analyze_transactions(transactions)
+    _cache_job(response)
+    if save_results:
+        save_results_csv(response, output_path=RESULTS_OUTPUT_PATH)
+    return response
+
+
+@app.get("/api/results.csv")
+def download_results_csv(
+    job_id: str | None = Query(
+        default=None,
+        description="Optional job_id from POST /api/analyze; defaults to latest job.",
+    ),
+) -> Response:
+    """Download results.csv (transaction_id,risk_score) for the latest or specified job."""
+    result = _get_cached_job(job_id)
+    csv_text = format_results_csv(result)
+    return Response(
+        content=csv_text,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="results.csv"'},
+    )
+
+
+@app.post("/api/results/save")
+async def save_results_endpoint(
+    request: Request,
+    job_id: str | None = Query(
+        default=None,
+        description="Optional job_id from POST /api/analyze; defaults to latest job.",
+    ),
+) -> dict[str, Any]:
+    """Save results.csv for the latest or specified job into the repository root."""
+    resolved_job_id = job_id
+    if resolved_job_id is None:
+        raw_body = await request.body()
+        if raw_body.strip():
+            try:
+                payload = json.loads(raw_body.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail={"error": "Invalid JSON body."},
+                ) from exc
+            if isinstance(payload, dict) and payload.get("job_id") is not None:
+                if not isinstance(payload["job_id"], str):
+                    raise HTTPException(
+                        status_code=400,
+                        detail={"error": "Field 'job_id' must be a string."},
+                    )
+                resolved_job_id = payload["job_id"]
+
+    result = _get_cached_job(resolved_job_id)
+    saved_path = save_results_csv(result, output_path=RESULTS_OUTPUT_PATH)
+    return {
+        "status": "saved",
+        "job_id": result.job_id,
+        "path": saved_path.name,
+        "rows": len(result.transactions),
+        "flagged_transactions": result.summary.flagged_transactions,
+        "alert_threshold": ALERT_THRESHOLD,
+    }
 
 
 if __name__ == "__main__":

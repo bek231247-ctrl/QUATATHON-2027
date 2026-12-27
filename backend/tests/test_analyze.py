@@ -1,13 +1,27 @@
-"""Unit and integration tests for TRACE Lite backend."""
+"""Unit and integration tests for TRACE Lite backend (CASE.md + v0.1.0 compatibility)."""
 
 from __future__ import annotations
 
+import csv
+import io
+from pathlib import Path
+
 from fastapi.testclient import TestClient
 
+from backend import main as main_module
 from backend.main import app
-from backend.schemas import AnalyzeResponse, CONTRACT_VERSION
+from backend.results_exporter import save_results_csv
+from backend.schemas import ALERT_THRESHOLD, AnalyzeResponse, CONTRACT_VERSION
 
 client = TestClient(app)
+
+
+def _expected_level(score: int) -> str:
+    if score >= 70:
+        return "high"
+    if score >= 40:
+        return "medium"
+    return "low"
 
 
 def test_health_endpoint() -> None:
@@ -16,11 +30,13 @@ def test_health_endpoint() -> None:
     data = resp.json()
     assert data["status"] == "ok"
     assert data["version"] == CONTRACT_VERSION
+    assert data["risk_scale"] == "0-100"
+    assert data["alert_threshold"] == ALERT_THRESHOLD == 70
     assert isinstance(data["fraud_engine_connected"], bool)
     assert isinstance(data["sample_file_present"], bool)
 
 
-def test_analyze_use_sample_matches_contract_and_is_deterministic() -> None:
+def test_analyze_use_sample_case_scale_reasons_and_determinism() -> None:
     resp1 = client.post("/api/analyze", json={"use_sample": True})
     resp2 = client.post("/api/analyze", json={"use_sample": True})
 
@@ -29,39 +45,59 @@ def test_analyze_use_sample_matches_contract_and_is_deterministic() -> None:
     assert resp1.json() == resp2.json()
 
     body = resp1.json()
-    # Validate strictly against Pydantic contract schema
     parsed = AnalyzeResponse.model_validate(body)
     assert parsed.job_id.startswith("job_")
     assert parsed.summary.total_transactions == len(parsed.transactions) > 0
     assert parsed.summary.total_accounts == len(parsed.accounts) > 0
     assert len(parsed.edges) > 0
+    assert parsed.summary.total_amount == round(
+        sum(tx.amount for tx in parsed.transactions), 2
+    )
+    assert parsed.summary.flagged_transactions == sum(
+        1 for tx in parsed.transactions if tx.risk_score >= ALERT_THRESHOLD
+    )
+    assert parsed.summary.max_risk_score == max(
+        tx.risk_score for tx in parsed.transactions
+    )
     assert set(body.keys()) == {"job_id", "summary", "transactions", "accounts", "edges"}
     assert set(body["summary"].keys()) == {
         "total_transactions",
         "flagged_transactions",
         "total_accounts",
         "max_risk_score",
+        "total_amount",
     }
 
     for tx in parsed.transactions:
-        assert 0.0 <= tx.risk_score <= 1.0
-        assert tx.risk_level in {"low", "medium", "high"}
-        assert tx.reasons == []
+        assert isinstance(tx.risk_score, int)
+        assert 0 <= tx.risk_score <= 100
+        assert tx.risk_level == _expected_level(tx.risk_score)
+        assert 1 <= len(tx.reasons) <= 3
+        assert tx.tx_id == tx.transaction_id
         assert tx.timestamp.endswith("Z")
+        for reason in tx.reasons:
+            assert reason.code
+            assert reason.message
+            assert reason.severity in {"low", "medium", "high"}
 
     for acc in parsed.accounts:
-        assert 0.0 <= acc.risk_score <= 1.0
+        assert isinstance(acc.risk_score, int)
+        assert 0 <= acc.risk_score <= 100
+        assert acc.risk_level == _expected_level(acc.risk_score)
+        assert 1 <= len(acc.reasons) <= 3
         assert acc.in_count >= 0
         assert acc.out_count >= 0
         assert acc.total_volume >= 0.0
 
     for edge in parsed.edges:
+        assert isinstance(edge.risk_score, int)
+        assert 0 <= edge.risk_score <= 100
         assert edge.tx_count > 0
         assert edge.total_amount >= 0.0
-        assert edge.is_suspicious == (edge.risk_score >= 0.7)
+        assert edge.is_suspicious == (edge.risk_score >= ALERT_THRESHOLD)
 
 
-def test_analyze_csv_upload_with_bom_spaces_and_aggregates() -> None:
+def test_analyze_legacy_csv_upload_with_bom_spaces_and_aggregates() -> None:
     csv_content = (
         "\ufeff tx_id , timestamp , from_account , to_account , amount , currency , channel , mcc , description \n"
         "t1,2026-12-27T10:00:00+05:00,A1,A2,100.50,kzt,mobile,4829,first\n"
@@ -79,13 +115,16 @@ def test_analyze_csv_upload_with_bom_spaces_and_aggregates() -> None:
 
     assert data["summary"]["total_transactions"] == 3
     assert data["summary"]["total_accounts"] == 3
+    assert data["summary"]["total_amount"] == 350.75
     assert data["transactions"][0]["timestamp"] == "2026-12-27T05:00:00Z"
     assert data["transactions"][0]["currency"] == "KZT"
+    assert data["transactions"][0]["tx_id"] == data["transactions"][0]["transaction_id"] == "t1"
 
     accounts = {a["account_id"]: a for a in data["accounts"]}
     assert accounts["A1"]["out_count"] == 2
     assert accounts["A1"]["in_count"] == 0
     assert accounts["A1"]["total_volume"] == 300.5
+    assert 1 <= len(accounts["A1"]["reasons"]) <= 3
 
     assert accounts["A2"]["in_count"] == 2
     assert accounts["A2"]["out_count"] == 1
@@ -106,15 +145,85 @@ def test_analyze_csv_upload_with_bom_spaces_and_aggregates() -> None:
     assert data["summary"]["max_risk_score"] == expected_max
 
 
-def test_missing_required_columns_returns_400() -> None:
-    csv_content = b"tx_id,timestamp,from_account,amount\nt1,2026-12-27T10:00:00Z,A1,100\n"
+def test_analyze_case_csv_upload_rules_and_ethics() -> None:
+    csv_content = (
+        "transaction_id,timestamp,sender_account,receiver_account,amount,channel,city,sender_account_age_days\n"
+        "T000001,2026-11-14 03:12:45,ACC0001,ACC0002,49900,mobile,Актобе,10\n"
+        "T000002,2026-11-14 03:20:00,ACC0001,ACC0002,49800,mobile,Актобе,10\n"
+        "T000003,2026-11-14 03:30:00,ACC0001,ACC0002,49700,mobile,Актобе,10\n"
+        "T000004,2026-11-14 03:45:00,ACC0002,ACC0003,49500,web,Астана,5\n"
+        "T000005,2026-11-14 14:00:00,ACC0009,ACC0010,2500,mobile,Актобе,2\n"
+    ).encode("utf-8")
+
     resp = client.post(
         "/api/analyze",
-        files={"file": ("bad.csv", csv_content, "text/csv")},
+        files={"file": ("transactions.csv", csv_content, "text/csv")},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+
+    assert data["summary"]["total_transactions"] == 5
+    tx_by_id = {tx["transaction_id"]: tx for tx in data["transactions"]}
+
+    # Structuring + burst + night + young account high value -> high risk >= 70
+    assert tx_by_id["T000001"]["risk_score"] >= 70
+    assert tx_by_id["T000001"]["risk_level"] == "high"
+    assert tx_by_id["T000001"]["currency"] == "KZT"
+    assert tx_by_id["T000001"]["city"] == "Актобе"
+    assert tx_by_id["T000001"]["channel"] == "mobile"
+    assert tx_by_id["T000001"]["sender_account_age_days"] == 10
+    assert 1 <= len(tx_by_id["T000001"]["reasons"]) <= 3
+
+    # Pass-through transit + structuring + night -> high risk >= 70
+    assert tx_by_id["T000004"]["risk_score"] >= 70
+    assert any(r["code"] == "PASS_THROUGH_TRANSIT" for r in tx_by_id["T000004"]["reasons"])
+
+    # Ethics check: young account + city + channel on a small daytime transfer must NOT be high risk
+    assert tx_by_id["T000005"]["risk_score"] < 40
+    assert tx_by_id["T000005"]["risk_level"] == "low"
+    assert 1 <= len(tx_by_id["T000005"]["reasons"]) <= 3
+
+
+def test_missing_required_columns_legacy_and_case_return_400() -> None:
+    legacy_csv = b"tx_id,timestamp,from_account,amount\nt1,2026-12-27T10:00:00Z,A1,100\n"
+    resp_legacy = client.post(
+        "/api/analyze",
+        files={"file": ("bad_legacy.csv", legacy_csv, "text/csv")},
+    )
+    assert resp_legacy.status_code == 400
+    detail_legacy = resp_legacy.json()["detail"]
+    assert detail_legacy["missing_columns"] == ["to_account", "currency"]
+    assert detail_legacy["detected_schema"] == "legacy"
+
+    case_csv = b"transaction_id,timestamp,sender_account,amount\nT1,2026-11-14 10:00:00,ACC1,100\n"
+    resp_case = client.post(
+        "/api/analyze",
+        files={"file": ("bad_case.csv", case_csv, "text/csv")},
+    )
+    assert resp_case.status_code == 400
+    detail_case = resp_case.json()["detail"]
+    assert detail_case["detected_schema"] == "case"
+    assert detail_case["missing_columns"] == [
+        "receiver_account",
+        "channel",
+        "city",
+        "sender_account_age_days",
+    ]
+
+
+def test_invalid_sender_account_age_days_returns_400() -> None:
+    csv_content = (
+        "transaction_id,timestamp,sender_account,receiver_account,amount,channel,city,sender_account_age_days\n"
+        "T1,2026-11-14 10:00:00,A1,A2,1000,mobile,Алматы,-3\n"
+        "T2,2026-11-14 10:05:00,A1,A2,1000,mobile,Алматы,1.5\n"
+        "T3,2026-11-14 10:10:00,A1,A2,1000,mobile,Алматы,abc\n"
+    ).encode("utf-8")
+    resp = client.post(
+        "/api/analyze",
+        files={"file": ("bad_age.csv", csv_content, "text/csv")},
     )
     assert resp.status_code == 400
-    detail = resp.json()["detail"]
-    assert detail["missing_columns"] == ["to_account", "currency"]
+    assert len(resp.json()["detail"]["row_errors"]) == 3
 
 
 def test_invalid_amount_returns_400() -> None:
@@ -182,6 +291,60 @@ def test_unsupported_content_type_returns_415() -> None:
         headers={"Content-Type": "text/plain"},
     )
     assert resp.status_code == 415
+
+
+def test_results_csv_download_save_and_helper(tmp_path: Path, monkeypatch) -> None:
+    target_path = tmp_path / "results.csv"
+    monkeypatch.setattr(main_module, "RESULTS_OUTPUT_PATH", target_path)
+
+    analyze_resp = client.post("/api/analyze", json={"use_sample": True})
+    assert analyze_resp.status_code == 200
+    data = analyze_resp.json()
+    expected_rows = [
+        [tx["transaction_id"], str(tx["risk_score"])] for tx in data["transactions"]
+    ]
+
+    # 1. GET /api/results.csv matches API scores exactly
+    dl_resp = client.get("/api/results.csv", params={"job_id": data["job_id"]})
+    assert dl_resp.status_code == 200
+    assert "text/csv" in dl_resp.headers.get("content-type", "")
+    parsed_dl = list(csv.reader(io.StringIO(dl_resp.text)))
+    assert parsed_dl[0] == ["transaction_id", "risk_score"]
+    assert parsed_dl[1:] == expected_rows
+
+    # 2. POST /api/results/save writes exact file
+    save_resp = client.post("/api/results/save", json={"job_id": data["job_id"]})
+    assert save_resp.status_code == 200
+    save_body = save_resp.json()
+    assert save_body["status"] == "saved"
+    assert save_body["job_id"] == data["job_id"]
+    assert save_body["rows"] == len(expected_rows)
+    assert save_body["alert_threshold"] == 70
+    assert target_path.is_file()
+    parsed_saved = list(csv.reader(io.StringIO(target_path.read_text(encoding="utf-8"))))
+    assert parsed_saved == [["transaction_id", "risk_score"], *expected_rows]
+
+    # 3. POST /api/analyze?save_results=true writes automatically
+    auto_target = tmp_path / "auto_results.csv"
+    monkeypatch.setattr(main_module, "RESULTS_OUTPUT_PATH", auto_target)
+    auto_resp = client.post("/api/analyze?save_results=true", json={"use_sample": True})
+    assert auto_resp.status_code == 200
+    assert auto_target.is_file()
+    parsed_auto = list(csv.reader(io.StringIO(auto_target.read_text(encoding="utf-8"))))
+    assert parsed_auto == [["transaction_id", "risk_score"], *expected_rows]
+
+    # 4. Direct helper save_results_csv
+    helper_target = tmp_path / "helper_results.csv"
+    parsed_model = AnalyzeResponse.model_validate(data)
+    written = save_results_csv(parsed_model, output_path=helper_target)
+    assert written == helper_target.resolve()
+    parsed_helper = list(csv.reader(io.StringIO(helper_target.read_text(encoding="utf-8"))))
+    assert parsed_helper == [["transaction_id", "risk_score"], *expected_rows]
+
+
+def test_results_csv_404_when_job_missing() -> None:
+    resp = client.get("/api/results.csv", params={"job_id": "job_nonexistent"})
+    assert resp.status_code == 404
 
 
 def test_cors_headers_on_preflight_and_post() -> None:
