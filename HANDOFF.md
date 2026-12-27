@@ -51,6 +51,13 @@
   - Generated root `results.csv` (`10,162` bytes, UTF-8 without BOM) from `contracts/sample_transactions.csv` via `python -m backend.results_exporter contracts/sample_transactions.csv --output results.csv`.
   - Verified format strictly `transaction_id,risk_score`, `1000` rows (`T000001`..`T001000`), `flagged >= 70`: **56**, `max_risk_score`: **100**, and **100% 1-to-1 match** with `POST /api/analyze` (`use_sample: true`) across all 1000 rows (e.g., `T000001=0`, `T000131=45`, `T000061=90`, `T000062=100`).
   - Core stack (`backend/` + `fraud_engine/` + 1000-row `contracts/sample_transactions.csv` + root `results.csv` + root `README.md`) is ready for `frontend/` merge/integration. No changes to `backend/`, `fraud_engine/`, `frontend/`, or `contracts/api.json`.
+- **[Frontend + Fraud Engine v2]** (`feat/frontend`)
+  - `frontend/`: React + TypeScript + Vite, Tailwind, Framer Motion, react-force-graph-2d, Recharts, TanStack Table + Virtual. Screens: upload, `Обзор`, `Операции`, `Граф`, `Экспорт`, side panel. Run: `npm install && npm run dev` (port 5173, proxies `/api` to 8000) or `npm run dev:mock` without a backend. See `frontend/README.md`.
+  - **Contract proposal:** the frontend is written against `{summary{transactions,accounts,total_amount}, transactions[].level/reasons[].text/is_custom, accounts[].id, graph, chains}`. `frontend/src/api/adapter.ts` accepts both this shape and the current v0.1.0 reply, so `backend/` can move whenever it is ready.
+  - `fraud_engine/`: new codes `RELAY_CHAIN`, `COLLECT_AND_FORWARD`, `NEW_RECIPIENT`, `MODEL_ANOMALY`; scores above 70 are compressed; `analyze()` now returns `{transactions, accounts}` with role-aware account scores, `score_transactions()` still returns a list. Extra account tags: `cycle`, `transit`, `collector`.
+  - Until the backend sends `chains`, the adapter rebuilds them from the text after ": " in `CYCLE_RETURN` / `RELAY_CHAIN` messages, so keep the "A → B → C" format.
+  - Root `results.csv` regenerated: 1000 rows, 73 flagged (was 56). No changes to `backend/` or `contracts/api.json`.
+  - Open: weights are checked only on synthetic data; rerun `python -m backend.results_exporter transactions.csv` when the organizers' file arrives (`contracts/sample_transactions.csv` takes priority for the demo button).
 
 ## Active Risks / Assumptions
 - CORS must be enabled on `backend/` for local frontend dev.
