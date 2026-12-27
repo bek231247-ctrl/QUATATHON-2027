@@ -73,6 +73,11 @@
     1. Node.js 22.18+ is NOT installed on this machine — run `cd frontend && npm install && npm test && npm run build` and live UI walkthrough on a machine with Node 22.18+.
     2. `frontend/src/api/mock/analyze.json` was generated on earlier sample data — optionally refresh via `npm run make-mock` against running backend if recording in `dev:mock`.
     3. Decide whether to commit official `transactions.csv` or keep it local, then push final `main` (merge commit + v2 `results.csv` + `HANDOFF.md`) to `origin/main`. No changes to `contracts/api.json` or `frontend/`.
+- **[Pre-Submission Polish & Push]**
+  - Added `/transactions.csv` to `.gitignore` so the local organizers' input file stays untracked while `results.csv` (1000 rows, 45 flagged `>= 70`) and `contracts/sample_transactions.csv` remain tracked.
+  - Documented Node.js 22.18+ `frontend/` verification commands (`npm install`, `npm test`, `npm run build`, optional `npm run make-mock`), repo URL, video timeline (≤ 3 min), and 5-page PDF structure in `README.md`.
+  - Re-verified `python -m pytest backend/tests -v` (**19 passed**), `fraud_engine/tests` (**13 passed**), and root `results.csv` integrity (1000 rows, 45 flagged `>= 70`, UTF-8 without BOM).
+  - Pushed `main` to `origin/main` (`https://github.com/bek231247-ctrl/QUATATHON-2027`). Remaining only on a Node 22.18+ machine: `cd frontend && npm install && npm test && npm run build` (plus optional `npm run make-mock`), record video, and export PDF.
 
 ## Active Risks / Assumptions
 - CORS must be enabled on `backend/` for local frontend dev.
