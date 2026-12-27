@@ -42,7 +42,7 @@ def _cli() -> None:
         nargs="?",
         type=Path,
         default=None,
-        help="Path to input CSV (defaults to contract sample, root transactions.csv, or fallback).",
+        help="Path to input CSV (defaults to root transactions.csv, contract sample, or fallback).",
     )
     parser.add_argument(
         "--output",

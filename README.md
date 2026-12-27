@@ -72,8 +72,8 @@ transaction_id,timestamp,sender_account,receiver_account,amount,channel,city,sen
 
 ### Приоритет автовыбора демо-данных
 При `POST /api/analyze` с `{"use_sample": true}` или запуске CLI без аргументов backend ищет файл строго в следующем порядке:
-1. `contracts/sample_transactions.csv`
-2. `transactions.csv` (в корне репозитория — основной путь для демо-файла организаторов на 1000 строк)
+1. `transactions.csv` (в корне репозитория — официальный демо-файл организаторов на 1000 строк)
+2. `contracts/sample_transactions.csv` (синтетический резервный набор на 1000 строк)
 3. Встроенный fallback `backend/sample_data.py` (12 строк в формате `CASE.md`)
 
 ### Требования к `results.csv`
@@ -89,7 +89,7 @@ transaction_id,timestamp,sender_account,receiver_account,amount,channel,city,sen
 # Рекомендуемый способ для демо-файла на 1000 строк в корне репозитория
 python -m backend.results_exporter transactions.csv --output results.csv
 
-# Автовыбор источника (contracts/sample_transactions.csv -> transactions.csv -> backend/sample_data.py)
+# Автовыбор источника (transactions.csv -> contracts/sample_transactions.csv -> backend/sample_data.py)
 python -m backend.results_exporter
 ```
 
@@ -120,9 +120,9 @@ Invoke-RestMethod -Method Get -Uri http://127.0.0.1:8000/api/results.csv
 ## 5. Чеклист сдачи (до 29 декабря, 23:59)
 
 - [ ] **Публичный GitHub-репозиторий:** код на `main`, чистая история без секретов, временных файлов и больших дампов.
-- [ ] **`results.csv` на 1000 строк в корне репозитория:** ровно `transaction_id,risk_score`, UTF-8 без BOM, оценки совпадают с API/UI.
+- [x] **`results.csv` на 1000 строк в корне репозитория:** ровно `transaction_id,risk_score`, UTF-8 без BOM, оценки совпадают с API/UI.
 - [x] **Корневой `README.md`:** архитектура, запуск, зависимости (`backend/requirements.txt`), команды генерации `results.csv`, этика и ограничения.
-- [ ] **Демо-данные (`transactions.csv`, 1000 строк):** прогнаны через `fraud_engine/` + `backend/`, проверены пороги и примеры ложных срабатываний.
+- [x] **Демо-данные (`transactions.csv`, 1000 строк):** прогнаны через `fraud_engine/` + `backend/`, проверены пороги и примеры ложных срабатываний.
 - [ ] **Интеграция `frontend/`:** `frontend/package.json`, загрузка CSV, вкладки/таблицы (`Данные`, `Риски`, `Граф`), drawer с причинами, интерактивный граф с цепочкой посредников, экспорт `results.csv`.
 - [ ] **Видео-демо на YouTube (≤ 3 мин, доступ по ссылке):** загрузка CSV, список рисков с объяснениями, граф с цепочкой посредников, представление команды.
 - [ ] **PDF-презентация (≤ 5 стр.):** задача, решение, признаки риска (включая свой признак `CYCLE_RETURN` и пример операции), находки в данных, ограничения/этика, запуск, роли команды.

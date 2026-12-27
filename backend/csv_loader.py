@@ -71,14 +71,14 @@ def extract_multipart_file(body: bytes, content_type: str, field_name: str = "fi
 
 
 def load_sample_csv_bytes(repo_root: Path) -> tuple[bytes, str]:
-    """Load contract sample, root transactions.csv, or built-in CASE.md fallback."""
-    contract_sample = repo_root / "contracts" / "sample_transactions.csv"
-    if contract_sample.is_file():
-        return contract_sample.read_bytes(), "contracts/sample_transactions.csv"
-
+    """Load official root transactions.csv, contract sample, or built-in CASE.md fallback."""
     demo_sample = repo_root / "transactions.csv"
     if demo_sample.is_file():
         return demo_sample.read_bytes(), "transactions.csv"
+
+    contract_sample = repo_root / "contracts" / "sample_transactions.csv"
+    if contract_sample.is_file():
+        return contract_sample.read_bytes(), "contracts/sample_transactions.csv"
 
     return FALLBACK_SAMPLE_CSV.encode("utf-8"), "backend/sample_data.py"
 

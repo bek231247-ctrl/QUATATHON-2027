@@ -42,7 +42,7 @@ Returns server status, contract version, `risk_scale` (`"0-100"`), `alert_thresh
 ### `POST /api/analyze[?save_results=true]`
 Accepts either:
 - `application/json`: `{"use_sample": true}`
-  - Loads in order: `contracts/sample_transactions.csv` → `transactions.csv` → built-in `backend/sample_data.py`.
+  - Loads in order: `transactions.csv` (repo root) → `contracts/sample_transactions.csv` → built-in `backend/sample_data.py`.
 - `multipart/form-data`: field `file` containing a UTF-8 CSV.
 
 Returns `job_id`, `summary` (including `total_amount`), `transactions`, `accounts` (including `risk_level` and `reasons`), and `edges`. Caches the job in memory so `results.csv` exports match the API scores verbatim.
@@ -56,7 +56,7 @@ Also accepts optional JSON body `{"job_id": "..."}`. Writes `results.csv` into t
 ## CLI Export (`results.csv`)
 
 ```powershell
-# Use default sample source (contracts/sample_transactions.csv -> transactions.csv -> fallback)
+# Use default sample source (transactions.csv -> contracts/sample_transactions.csv -> fallback)
 python -m backend.results_exporter
 
 # Or specify an explicit CSV and output path
