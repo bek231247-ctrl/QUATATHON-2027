@@ -22,6 +22,11 @@
   - Updated `backend/sample_data.py` to `CASE.md` format (`use_sample: true` checks `contracts/sample_transactions.csv` → `transactions.csv` → `backend/sample_data.py`).
   - Verified: `python -m pytest backend/tests -v` (15 passed) and live `uvicorn` smoke check (`GET /health`, `POST /api/analyze`, `GET /api/results.csv`).
 - **[Docs Sync]** Synced folder ownership in `AGENTS.md` (`backend/` -> Antigravity, `fraud_engine/` -> Friend 1, `frontend/` -> Friend 2) to match `CLAUDE.md` and `HANDOFF.md`. No changes to `contracts/api.json`.
+- **[Fraud Engine]** (`feat/fraud-engine`)
+  - Done: `fraud_engine/` with `analyze()` / `score_transactions()`, 0–100, alert 70, 1–3 Russian reasons; own rule `CYCLE_RETURN`. Rules and weights: `fraud_engine/README.md`.
+  - Contract: no changes to `contracts/api.json` or `backend/`; accounts/edges are still aggregated by backend. New reason codes: `CYCLE_RETURN`, `PASS_THROUGH_SOURCE`.
+  - Verified: 8 engine unit tests (Python from Blender 4.5). `backend/tests` NOT run (no FastAPI/pytest on this machine).
+  - Open: `transactions.csv` is missing, so `results.csv` is not generated and weights are not tuned on the 1000-row demo file.
 
 ## Active Risks / Assumptions
 - CORS must be enabled on `backend/` for local frontend dev.
