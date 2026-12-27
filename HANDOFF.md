@@ -2,7 +2,7 @@
 
 ## Current State
 - Status: `fraud_engine/` merged into `main` and connected to `backend/` (`fraud_engine_connected: true`, `0..100` risk scale, alert threshold `70`); `contracts/api.json` v0.1.0 untouched.
-- Sample data: `contracts/sample_transactions.csv` and root `transactions.csv` (pending; backend falls back to `backend/sample_data.py` in `CASE.md` format automatically).
+- Sample data: `contracts/sample_transactions.csv` is ready (1000 synthetic `CASE.md` rows, picked up automatically first by `backend/csv_loader.py`; `sample_file_present: true`).
 
 ## Log
 - **[Init]** Created `AGENTS.md`, `contracts/api.json`, and folder boundaries (`frontend/`, `fraud_engine/`, `backend/`).
@@ -42,6 +42,11 @@
   - Verified `python -m pytest backend/tests -v` (19 passed) and synthetic 1000-row `CASE.md` CSV pipeline (`0.081s`, 1000 rows, 119 accounts, 32 flagged, `max_risk=95`, exact `results.csv` match).
   - Final demo file location: place the organizers' 1000-row CSV at root `transactions.csv` (per `CASE.md` §3) or `contracts/sample_transactions.csv`; generate final root `results.csv` with `python -m backend.results_exporter transactions.csv --output results.csv`. No changes to `contracts/api.json` or `frontend/`.
 - **[Root README]** Created root `README.md` covering architecture (`backend/`, `fraud_engine/`, `frontend/` pending integration), zero-to-running setup & tests, demo data priority and exact `results.csv` generation commands (UTF-8 without BOM, threshold 70), ethics/limitations, and the Dec 29 23:59 submission checklist. No changes to `backend/`, `fraud_engine/`, `frontend/`, or `contracts/api.json`.
+- **[Demo Dataset: sample_transactions.csv]**
+  - Created `contracts/sample_transactions.csv` (1000 synthetic `CASE.md` rows `T000001`..`T001000`, 75,579 bytes, UTF-8 without BOM, `YYYY-MM-DD HH:MM:SS`, Nov–Dec 2026, Kazakhstan cities, channels `mobile/card/web/atm`).
+  - Stats via `backend/csv_loader.py` + real `fraud_engine/` (`0.038s`): 1000 tx, 160 accounts, 920 edges, total volume `28,289,750.00 KZT`, `max_risk_score=100`; levels `low=915 (91.5%)`, `medium=29 (2.9%)`, `high=56 (5.6%)`; `NORMAL_ACTIVITY=888 (88.8%)`.
+  - All 9 `fraud_engine` rules covered: `STRUCTURING_THRESHOLD=68`, `NIGHT_OPERATION=60`, `CYCLE_RETURN=21`, `AMOUNT_SPIKE=21`, `BURST_TRANSFERS=19`, `PASS_THROUGH_TRANSIT=17`, `NEW_ACCOUNT_HIGH_VALUE=16`, `FAN_IN_RECEIVER=10`, `PASS_THROUGH_SOURCE=7` (plus benign false-positive & 2-hop refund examples).
+  - Verified: `load_sample_csv_bytes` selects `contracts/sample_transactions.csv`, `GET /health` reports `sample_file_present: true` & `fraud_engine_connected: true`, `python -m pytest backend/tests -v` (19 passed). No changes to `backend/`, `fraud_engine/`, `frontend/`, or `contracts/api.json`.
 
 ## Active Risks / Assumptions
 - CORS must be enabled on `backend/` for local frontend dev.
