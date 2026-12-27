@@ -21,6 +21,7 @@
   - **Contract note (proposal for `v0.2.0`):** `contracts/api.json` v0.1.0 was NOT edited directly. Backend now emits integer `risk_score` (`0..100`) and additive fields: `summary.total_amount`, `transactions[].transaction_id/channel/city/sender_account_age_days`, and `accounts[].risk_level/reasons`. Frontend/fraud_engine owners should align on these before freezing `v0.2.0`.
   - Updated `backend/sample_data.py` to `CASE.md` format (`use_sample: true` checks `contracts/sample_transactions.csv` → `transactions.csv` → `backend/sample_data.py`).
   - Verified: `python -m pytest backend/tests -v` (15 passed) and live `uvicorn` smoke check (`GET /health`, `POST /api/analyze`, `GET /api/results.csv`).
+- **[Docs Sync]** Synced folder ownership in `AGENTS.md` (`backend/` -> Antigravity, `fraud_engine/` -> Friend 1, `frontend/` -> Friend 2) to match `CLAUDE.md` and `HANDOFF.md`. No changes to `contracts/api.json`.
 
 ## Active Risks / Assumptions
 - CORS must be enabled on `backend/` for local frontend dev.

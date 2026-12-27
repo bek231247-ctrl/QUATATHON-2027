@@ -4,9 +4,9 @@
 Web prototype for a bank analyst: upload CSV transactions, detect suspicious operations, explain risk factors, and visualize an account relationship graph.
 
 ## Repository Layout & Ownership (STRICT)
-- `frontend/` — Owner: **You (Antigravity)**. CSV upload UI, suspicious transactions table, risk explanation drawer, interactive graph, filters, export.
+- `backend/` — Owner: **You (Antigravity)**. CSV validation & normalization, account/edge aggregation, REST API endpoints, `results.csv` export, startup/demo wiring.
 - `fraud_engine/` — Owner: **Friend 1 (Claude Code)**. Anomaly scoring, rules/heuristics (fan-in/fan-out, structuring/splitting, cycles, spikes), human-readable risk reasons.
-- `backend/` — Owner: **Friend 2 (Claude Code)**. CSV validation & normalization, account/edge aggregation, REST API endpoints, startup/demo wiring.
+- `frontend/` — Owner: **Friend 2 (Claude Code)**. CSV upload UI, tables, risk explanation drawer, interactive graph, filters, export.
 - `contracts/` — Shared schemas & sample data (`api.json`, `sample_transactions.csv`). **Do not break existing fields without updating `HANDOFF.md` and notifying the team.**
 - `HANDOFF.md` — Short status log updated after each milestone.
 
