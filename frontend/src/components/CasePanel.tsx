@@ -1,16 +1,31 @@
 import { motion } from "framer-motion";
 import { useEffect, useRef, useState } from "react";
-import type { Transaction } from "../api/types";
+import { explainAccount } from "../api/client";
+import type { AccountExplanation, Transaction } from "../api/types";
 import { CHAIN_NAME } from "../lib/case";
-import { accountNote } from "../lib/export";
+import {
+  accountReportJson,
+  accountReportMarkdown,
+  downloadText,
+  localAssistantDraft,
+  printAccountReport,
+} from "../lib/export";
 import { channelName, count, dateTime, money } from "../lib/format";
 import { lacksReasons, needsEthicsWarning } from "../lib/risk";
-import { useRoom, type Subject } from "../state/CaseContext";
+import {
+  REVIEW_STATUS_LABEL,
+  useRoom,
+  type ReviewEntry,
+  type ReviewStatus,
+  type Subject,
+} from "../state/CaseContext";
 import { ChainDiagram } from "./ChainDiagram";
-import { EthicsWarning, Gauge, ReasonList, RiskBadge } from "./ui";
+import { EthicsWarning, Gauge, ReasonList, RiskBadge, Segmented } from "./ui";
+
+const REVIEW_STATUSES: ReviewStatus[] = ["new", "in_review", "false_positive"];
 
 export function CasePanel({ subject }: { subject: Subject }) {
-  const { c, open, marks, toggleMark, showOnGraph, replay } = useRoom();
+  const { c, open, marks, toggleMark, getReview, setReview, showOnGraph, selectCommunity, replay } = useRoom();
   const box = useRef<HTMLElement>(null);
   const id = `${subject.kind}:${subject.id}`;
   useEffect(() => {
@@ -22,10 +37,12 @@ export function CasePanel({ subject }: { subject: Subject }) {
   const account = subject.kind === "account" ? c.account.get(subject.id) : undefined;
   const item = tx ?? account;
   const marked = marks.has(id);
+  const review = getReview(id);
   const openAccount = (a: string) => open({ kind: "account", id: a });
   const openTx = (t: string) => open({ kind: "tx", id: t });
   const chain = c.chains.find((x) => (tx ? x.transaction_ids.includes(tx.transaction_id) : x.stops.includes(subject.id)));
   const owner = tx ? tx.sender_account : subject.id;
+  const ownerCommunity = c.communityByAccount.get(owner) ?? null;
   const history = (c.history.get(owner) ?? []).filter((t) => t !== tx);
 
   return (
@@ -54,12 +71,44 @@ export function CasePanel({ subject }: { subject: Subject }) {
             <button type="button" className="btn" onClick={() => showOnGraph(owner)}>Связи на графе</button>
           </div>
 
+          <section className="mt-6 rounded-xl border border-rule bg-room-deep/50 p-4">
+            <h3 className="mb-2 text-lg">Статус разбора</h3>
+            <Segmented
+              label="Статус разбора"
+              value={review.status}
+              onChange={(status) => setReview(id, { status })}
+              options={REVIEW_STATUSES.map((s) => ({ value: s, label: REVIEW_STATUS_LABEL[s] }))}
+            />
+            <label className="mt-3 grid gap-1 text-[15px] font-semibold">
+              Заметка аналитика
+              <textarea
+                rows={2}
+                className="field w-full resize-y py-2 font-sans font-normal"
+                placeholder="Короткий комментарий по результатам проверки..."
+                value={review.note}
+                onChange={(e) => setReview(id, { note: e.target.value })}
+              />
+            </label>
+          </section>
+
           <h3 className="mb-2.5 mt-7 text-xl">Почему такая оценка</h3>
           {needsEthicsWarning(item) && (
             <div className="mb-3"><EthicsWarning>Высокий риск объяснён только городом, каналом или возрастом счёта. Не делайте вывод без признаков в самих операциях.</EthicsWarning></div>
           )}
           {lacksReasons(item) && <div className="mb-3"><EthicsWarning>Сервер поставил высокий риск без единой причины.</EthicsWarning></div>}
           <ReasonList reasons={item.reasons} />
+
+          {ownerCommunity && (
+            <div className="mt-5 flex items-center justify-between gap-3 rounded-xl border border-rule bg-room-deep/50 px-3.5 py-2.5">
+              <div>
+                <p className="text-sm text-ink-soft">Сообщество на графе</p>
+                <p className="font-semibold">{ownerCommunity.community_id}: {ownerCommunity.label} ({ownerCommunity.size})</p>
+              </div>
+              <button type="button" className="textlink text-sm" onClick={() => selectCommunity(ownerCommunity.community_id)}>
+                Показать
+              </button>
+            </div>
+          )}
 
           {chain && (
             <>
@@ -86,7 +135,15 @@ export function CasePanel({ subject }: { subject: Subject }) {
               </dl>
             </>
           )}
-          {account && <Note account={account.id} />}
+
+          {account && (
+            <AssistantSection
+              account={account.id}
+              review={review}
+              onOpenAccount={openAccount}
+              onOpenTx={openTx}
+            />
+          )}
 
           <h3 className="mb-1 mt-7 text-xl">{tx ? `Другие операции ${owner}` : "История операций"}: {count(history.length)}</h3>
           <History rows={history} owner={owner} onTx={openTx} />
@@ -96,26 +153,129 @@ export function CasePanel({ subject }: { subject: Subject }) {
   );
 }
 
-function Note({ account }: { account: string }) {
+function AssistantSection({
+  account,
+  review,
+  onOpenAccount,
+  onOpenTx,
+}: {
+  account: string;
+  review: ReviewEntry;
+  onOpenAccount: (id: string) => void;
+  onOpenTx: (id: string) => void;
+}) {
   const { c } = useRoom();
-  const [text, setText] = useState<string | null>(null);
+  const [result, setResult] = useState<AccountExplanation | null>(null);
+  const [text, setText] = useState<string>("");
+  const [loading, setLoading] = useState(false);
   const [copy, setCopy] = useState<"" | "done" | "failed">("");
+
+  const handleExplain = async () => {
+    setLoading(true);
+    setCopy("");
+    try {
+      const remote = await explainAccount(account, c.data.job_id, review);
+      const resolved = remote ?? localAssistantDraft(c, account, review);
+      setResult(resolved);
+      setText(resolved.summary);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const assistantText = result ? text : null;
+
   return (
     <>
-      <h3 className="mb-2.5 mt-7 flex items-center gap-2.5 text-xl">
-        Справка <span className="rounded border-2 border-dashed border-ink-soft px-2 py-0.5 font-sans text-sm font-semibold">Черновик</span>
+      <h3 className="mb-2.5 mt-7 flex flex-wrap items-center gap-2 text-xl">
+        ИИ-ассистент
+        <span className="rounded border-2 border-dashed border-ink-soft px-2 py-0.5 font-sans text-xs font-semibold">
+          Черновик · Подсказка
+        </span>
       </h3>
-      {text === null ? (
-        <button type="button" className="btn" onClick={() => setText(accountNote(c, account))}>Собрать черновик</button>
+
+      {!result ? (
+        <button type="button" className="btn btn-main" disabled={loading} onClick={handleExplain}>
+          {loading ? "Готовлю черновик..." : "Объясни этот счёт"}
+        </button>
       ) : (
         <div className="grid justify-items-start gap-2.5">
-          <textarea aria-label="Черновик справки" rows={13} className="field w-full resize-y py-2.5" value={text} onChange={(e) => { setText(e.target.value); setCopy(""); }} />
-          <button type="button" className="btn" onClick={() => navigator.clipboard.writeText(text).then(() => setCopy("done"), () => setCopy("failed"))}>
-            {copy === "done" ? "Скопировано" : "Скопировать"}
-          </button>
+          <p className="text-sm text-ink-soft">
+            {result.source === "llm" ? "Источник: LLM-черновик (по обезличенным признакам)." : "Источник: локальный детерминированный черновик."}
+            {" "}
+            {result.disclaimer}
+          </p>
+          <textarea
+            aria-label="Черновик объяснения счёта"
+            rows={12}
+            className="field w-full resize-y py-2.5"
+            value={text}
+            onChange={(e) => { setText(e.target.value); setCopy(""); }}
+          />
+          {result.neighbors.length > 0 && (
+            <div className="w-full">
+              <p className="mb-1 text-sm font-semibold text-ink-soft">Связанные счета:</p>
+              <div className="flex flex-wrap gap-1.5">
+                {result.neighbors.map((n) => (
+                  <button key={n} type="button" className="rounded border border-rule bg-room-deep px-2 py-0.5 text-sm hover:border-sky" onClick={() => onOpenAccount(n)}>
+                    {n}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {result.transaction_ids.length > 0 && (
+            <div className="w-full">
+              <p className="mb-1 text-sm font-semibold text-ink-soft">Ключевые операции:</p>
+              <div className="flex flex-wrap gap-1.5">
+                {result.transaction_ids.map((tid) => (
+                  <button key={tid} type="button" className="rounded border border-rule bg-room-deep px-2 py-0.5 text-sm hover:border-sky" onClick={() => onOpenTx(tid)}>
+                    {tid}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="btn" disabled={loading} onClick={handleExplain}>
+              {loading ? "Обновляю..." : "Обновить черновик"}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => navigator.clipboard.writeText(text).then(() => setCopy("done"), () => setCopy("failed"))}
+            >
+              {copy === "done" ? "Скопировано" : "Скопировать"}
+            </button>
+          </div>
           {copy === "failed" && <p role="alert">Браузер не разрешил копирование. Выделите текст и нажмите Ctrl+C.</p>}
         </div>
       )}
+
+      <h3 className="mb-2 mt-7 text-xl">Отчёт по счёту</h3>
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          className="btn"
+          onClick={() => downloadText(`report-${account}.md`, accountReportMarkdown(c, account, review, assistantText), "text/markdown;charset=utf-8")}
+        >
+          Markdown (.md)
+        </button>
+        <button
+          type="button"
+          className="btn"
+          onClick={() => downloadText(`report-${account}.json`, accountReportJson(c, account, review, assistantText), "application/json;charset=utf-8")}
+        >
+          JSON (.json)
+        </button>
+        <button
+          type="button"
+          className="btn"
+          onClick={() => printAccountReport(c, account, review, assistantText)}
+        >
+          Печать / PDF
+        </button>
+      </div>
     </>
   );
 }

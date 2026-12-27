@@ -1,4 +1,4 @@
-import type { AnalyzeResponse, Chain, Reason, RiskLevel, Transaction } from "./types";
+import type { Account, AnalyzeResponse, Chain, Community, Reason, RiskLevel, Transaction } from "./types";
 
 /**
  * Turns a server reply into the contract in ./types.
@@ -113,18 +113,138 @@ export function chainsFromReasons(transactions: Transaction[]): Chain[] {
   return chains;
 }
 
+const COMMUNITY_CODES = new Set([
+  "CYCLE_RETURN",
+  "RELAY_CHAIN",
+  "COLLECT_AND_FORWARD",
+  "PASS_THROUGH_TRANSIT",
+  "PASS_THROUGH_SOURCE",
+  "FAN_IN_RECEIVER",
+]);
+
+function riskLevelFromScore(scoreValue: number): RiskLevel {
+  return scoreValue >= 70 ? "high" : scoreValue >= 40 ? "medium" : "low";
+}
+
+/** Fallback BFS community grouping (matches backend/communities.py) when server omits `communities`. */
+export function communitiesFromTransactions(transactions: Transaction[], accounts: Account[]): Community[] {
+  const adj = new Map<string, Set<string>>();
+  const relevant: Transaction[] = [];
+
+  for (const t of transactions) {
+    if (t.sender_account === t.receiver_account) continue;
+    const isRelevant = t.risk_score >= 40 || t.reasons.some((r) => r.code !== undefined && COMMUNITY_CODES.has(r.code));
+    if (!isRelevant) continue;
+    relevant.push(t);
+    if (!adj.has(t.sender_account)) adj.set(t.sender_account, new Set());
+    if (!adj.has(t.receiver_account)) adj.set(t.receiver_account, new Set());
+    adj.get(t.sender_account)!.add(t.receiver_account);
+    adj.get(t.receiver_account)!.add(t.sender_account);
+  }
+
+  const visited = new Set<string>();
+  const scoreById = new Map(accounts.map((a) => [a.id, a.risk_score]));
+  const raw: Omit<Community, "community_id">[] = [];
+
+  for (const start of [...adj.keys()].sort()) {
+    if (visited.has(start)) continue;
+    const queue = [start];
+    visited.add(start);
+    const members: string[] = [];
+    while (queue.length) {
+      const cur = queue.shift()!;
+      members.push(cur);
+      for (const next of [...(adj.get(cur) ?? [])].sort()) {
+        if (!visited.has(next)) {
+          visited.add(next);
+          queue.push(next);
+        }
+      }
+    }
+    if (members.length < 2) continue;
+    members.sort();
+    const set = new Set(members);
+    let txCount = 0;
+    let totalVolume = 0;
+    let maxRisk = Math.max(0, ...members.map((m) => scoreById.get(m) ?? 0));
+    const codes = new Set<string>();
+    for (const t of relevant) {
+      if (set.has(t.sender_account) && set.has(t.receiver_account)) {
+        txCount += 1;
+        totalVolume += t.amount;
+        maxRisk = Math.max(maxRisk, t.risk_score);
+        for (const r of t.reasons) {
+          if (r.code && r.code !== "NORMAL_ACTIVITY" && r.code !== "NORMAL_ACCOUNT_ACTIVITY") codes.add(r.code);
+        }
+      }
+    }
+    const hasCycle = codes.has("CYCLE_RETURN");
+    const hasRelay = codes.has("RELAY_CHAIN");
+    const label = hasCycle
+      ? "Кольцо и связи"
+      : hasRelay
+        ? "Цепочка посредников"
+        : maxRisk >= 70
+          ? "Группа повышенного риска"
+          : "Связанная группа";
+    raw.push({
+      label,
+      accounts: members,
+      size: members.length,
+      tx_count: txCount,
+      total_volume: Math.round(totalVolume * 100) / 100,
+      max_risk_score: maxRisk,
+      risk_level: riskLevelFromScore(maxRisk),
+      has_cycle: hasCycle,
+      has_relay: hasRelay,
+      reason_codes: [...codes].sort(),
+    });
+  }
+
+  raw.sort((a, b) =>
+    b.max_risk_score - a.max_risk_score
+    || Number(b.has_cycle) - Number(a.has_cycle)
+    || Number(b.has_relay) - Number(a.has_relay)
+    || b.size - a.size
+    || a.accounts[0].localeCompare(b.accounts[0]),
+  );
+
+  return raw.map((g, i) => ({
+    community_id: `COMM_${String(i + 1).padStart(2, "0")}`,
+    ...g,
+  }));
+}
+
 export function toContract(body: unknown): AnalyzeResponse {
   const raw = body as Json | null;
   if (!raw || !Array.isArray(raw.transactions) || !Array.isArray(raw.accounts)) {
     throw new ContractError("нет списка операций или счетов");
   }
   const transactions = (raw.transactions as Json[]).map(transaction);
-  const accounts = (raw.accounts as Json[]).map((a) => {
+  const rawAccounts: Account[] = (raw.accounts as Json[]).map((a) => {
     const id = text(a.id ?? a.account_id);
-    return { id, risk_score: score(a, `счёт ${id}`), level: level(a, `счёт ${id}`), reasons: reasons(a) };
+    const communityId = typeof a.community_id === "string" && a.community_id ? a.community_id : null;
+    return {
+      id,
+      risk_score: score(a, `счёт ${id}`),
+      level: level(a, `счёт ${id}`),
+      reasons: reasons(a),
+      ...(communityId ? { community_id: communityId } : {}),
+    };
   });
+  const communities: Community[] = Array.isArray(raw.communities)
+    ? (raw.communities as Community[])
+    : communitiesFromTransactions(transactions, rawAccounts);
+  const commByAcc = new Map<string, string>();
+  for (const comm of communities) {
+    for (const accId of comm.accounts) commByAcc.set(accId, comm.community_id);
+  }
+  const accounts: Account[] = rawAccounts.map((a) =>
+    a.community_id ? a : commByAcc.has(a.id) ? { ...a, community_id: commByAcc.get(a.id)! } : a,
+  );
   const s = (raw.summary ?? {}) as Json;
   return {
+    ...(typeof raw.job_id === "string" ? { job_id: raw.job_id } : {}),
     summary: {
       transactions: Number(s.transactions ?? s.total_transactions ?? transactions.length),
       accounts: Number(s.accounts ?? s.total_accounts ?? accounts.length),
@@ -140,5 +260,6 @@ export function toContract(body: unknown): AnalyzeResponse {
       })),
     },
     chains: Array.isArray(raw.chains) ? (raw.chains as Chain[]) : chainsFromReasons(transactions),
+    communities,
   };
 }

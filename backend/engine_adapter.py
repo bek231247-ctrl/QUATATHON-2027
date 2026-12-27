@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from backend.communities import detect_communities
 from backend.schemas import (
     AccountOut,
     AnalyzeResponse,
@@ -402,6 +403,12 @@ def aggregate_response(
             )
         )
 
+    communities, community_map = detect_communities(scored_transactions, accounts)
+    accounts = [
+        acc.model_copy(update={"community_id": community_map.get(acc.account_id)})
+        for acc in accounts
+    ]
+
     summary = SummaryOut(
         total_transactions=len(scored_transactions),
         flagged_transactions=sum(
@@ -418,6 +425,7 @@ def aggregate_response(
         transactions=scored_transactions,
         accounts=accounts,
         edges=edges,
+        communities=communities,
     )
 
 
@@ -635,6 +643,12 @@ def _normalize_engine_dict_response(
     else:
         edges = base_response.edges
 
+    communities, community_map = detect_communities(scored_transactions, accounts)
+    accounts = [
+        acc.model_copy(update={"community_id": community_map.get(acc.account_id)})
+        for acc in accounts
+    ]
+
     summary = SummaryOut(
         total_transactions=len(scored_transactions),
         flagged_transactions=sum(
@@ -651,6 +665,7 @@ def _normalize_engine_dict_response(
         transactions=scored_transactions,
         accounts=accounts,
         edges=edges,
+        communities=communities,
     )
 
 

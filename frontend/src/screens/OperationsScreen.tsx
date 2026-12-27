@@ -6,7 +6,7 @@ import { CustomMark, LevelShape, ScoreTile, Segmented } from "../components/ui";
 import { applyFilters, NO_FILTERS, SUSPICIOUS, type Filters } from "../lib/filters";
 import { channelName, count, dateTime, money, parseTime, plural } from "../lib/format";
 import { LEVEL, LEVELS, needsEthicsWarning } from "../lib/risk";
-import { useRoom } from "../state/CaseContext";
+import { REVIEW_STATUS_LABEL, useRoom } from "../state/CaseContext";
 
 const features = tableFeatures({ rowSortingFeature, sortedRowModel: createSortedRowModel() });
 const helper = createColumnHelper<typeof features, Transaction>();
@@ -22,7 +22,7 @@ const columns = helper.columns([
 ]);
 
 export function OperationsScreen() {
-  const { c, marks, filters, setFilters, subject, open } = useRoom();
+  const { c, marks, getReview, filters, setFilters, subject, open } = useRoom();
   const rows = c.data.transactions;
   const [sorting, setSorting] = useState<SortingState>([{ id: "risk", desc: true }]);
   const search = useDeferredValue(filters.search);
@@ -102,7 +102,22 @@ export function OperationsScreen() {
                         <div role="cell">
                           <button type="button" className="textlink font-semibold" onClick={(e) => { e.stopPropagation(); open({ kind: "tx", id: t.transaction_id }); }}>{t.transaction_id}</button>
                           <div className="text-[15px] text-ink-soft">{dateTime(t.timestamp)}</div>
-                          {marks.has(`tx:${t.transaction_id}`) && <div className="mt-1 inline-block rounded bg-money px-1.5 text-[13px] font-bold text-room-deep">Отмечена</div>}
+                          {(() => {
+                            const review = getReview(`tx:${t.transaction_id}`);
+                            if (review.status === "in_review") {
+                              return <div className="mt-1 inline-block rounded bg-money px-1.5 text-[13px] font-bold text-room-deep">{REVIEW_STATUS_LABEL.in_review}</div>;
+                            }
+                            if (review.status === "false_positive") {
+                              return <div className="mt-1 inline-block rounded border border-rule bg-room-deep px-1.5 text-[13px] font-semibold text-room-soft">{REVIEW_STATUS_LABEL.false_positive}</div>;
+                            }
+                            if (marks.has(`tx:${t.transaction_id}`)) {
+                              return <div className="mt-1 inline-block rounded bg-money px-1.5 text-[13px] font-bold text-room-deep">Отмечена</div>;
+                            }
+                            return null;
+                          })()}
+                          {getReview(`tx:${t.transaction_id}`).note.trim() && (
+                            <div className="mt-0.5 text-[12px] text-sky">Есть заметка</div>
+                          )}
                         </div>
                         <div role="cell" className="font-semibold">{t.sender_account} → {t.receiver_account}</div>
                         <div role="cell" className="whitespace-nowrap text-right font-display text-2xl font-bold leading-tight text-money">{money(t.amount)}</div>

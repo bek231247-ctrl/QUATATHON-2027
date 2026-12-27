@@ -5,19 +5,21 @@ import { LevelShape, RiskBadge, Segmented } from "../components/ui";
 import { CHAIN_NAME } from "../lib/case";
 import { clockTime, counted, dateTime, dayMonth, money, moneyShort } from "../lib/format";
 import { paintNode } from "../lib/paint";
-import { around, chainGraph, type GLink, type GNode } from "../lib/network";
+import { around, chainGraph, communityGraph, type GLink, type GNode } from "../lib/network";
 import { ALERT, LEVEL, LEVELS } from "../lib/risk";
 import { useRoom } from "../state/CaseContext";
 
 const GOLD = "#ffc83d";
+const COMMUNITY_COLORS = ["#45d0ea", "#ffc83d", "#ff5d73", "#a78bfa", "#34d399", "#fb923c"];
 const STEP_MS = 1700;
 const radius = (n: GNode, focus: string) => (n.id === focus ? 11 : n.level === "high" ? 7.5 : n.level === "medium" ? 7 : 5);
 
 export default function GraphScreen() {
-  const { c, focus, showOnGraph, chain: chainKey, replay, open, subject } = useRoom();
+  const { c, focus, showOnGraph, chain: chainKey, replay, community: communityId, selectCommunity, open, subject } = useRoom();
   const still = useReducedMotion() ?? false;
   const [hops, setHops] = useState<1 | 2>(1);
   const [riskyOnly, setRiskyOnly] = useState(false);
+  const [colorCommunities, setColorCommunities] = useState(true);
   const [hover, setHover] = useState<string | null>(null);
   const [draft, setDraft] = useState(focus);
   const [size, setSize] = useState({ w: 0, h: 0 });
@@ -25,8 +27,21 @@ export default function GraphScreen() {
   const graph = useRef<ForceGraphMethods<GNode, GLink> | undefined>(undefined);
   const mustFit = useRef(true);
 
+  const communityColor = useMemo(() => {
+    const map = new Map<string, string>();
+    c.communities.forEach((comm, i) => map.set(comm.community_id, COMMUNITY_COLORS[i % COMMUNITY_COLORS.length]));
+    return map;
+  }, [c.communities]);
+
   const chain = useMemo(() => c.chains.find((x) => x.key === chainKey) ?? null, [c, chainKey]);
-  const data = useMemo(() => (chain ? chainGraph(c, chain) : around(c, focus, hops, riskyOnly)), [c, chain, focus, hops, riskyOnly]);
+  const activeCommunity = useMemo(
+    () => (chain ? null : c.communities.find((x) => x.community_id === communityId) ?? null),
+    [c.communities, chain, communityId],
+  );
+  const data = useMemo(
+    () => (chain ? chainGraph(c, chain) : activeCommunity ? communityGraph(c, activeCommunity) : around(c, focus, hops, riskyOnly)),
+    [c, chain, activeCommunity, focus, hops, riskyOnly],
+  );
   // Progress belongs to one chain: a different chain always starts from the beginning.
   const [run, setRun] = useState({ key: "", step: 0, playing: true });
   const { step, playing } = run.key === chain?.key ? run : { step: 0, playing: true };
@@ -132,11 +147,21 @@ export default function GraphScreen() {
         </form>
         {!chain && (
           <div className="mt-4 grid justify-items-start gap-3">
-            <Segmented label="Глубина связей" value={hops} onChange={setHops} options={[{ value: 1, label: "1 шаг" }, { value: 2, label: "2 шага" }]} />
-            <label className="flex cursor-pointer items-center gap-2">
-              <input type="checkbox" className="size-[18px] accent-[#45d0ea]" checked={riskyOnly} onChange={(e) => setRiskyOnly(e.target.checked)} />
-              Только подозрительные переводы
-            </label>
+            {!activeCommunity && (
+              <>
+                <Segmented label="Глубина связей" value={hops} onChange={setHops} options={[{ value: 1, label: "1 шаг" }, { value: 2, label: "2 шага" }]} />
+                <label className="flex cursor-pointer items-center gap-2">
+                  <input type="checkbox" className="size-[18px] accent-[#45d0ea]" checked={riskyOnly} onChange={(e) => setRiskyOnly(e.target.checked)} />
+                  Только подозрительные переводы
+                </label>
+              </>
+            )}
+            {c.communities.length > 0 && (
+              <label className="flex cursor-pointer items-center gap-2">
+                <input type="checkbox" className="size-[18px] accent-[#45d0ea]" checked={colorCommunities} onChange={(e) => setColorCommunities(e.target.checked)} />
+                Подсветить сообщества цветом
+              </label>
+            )}
           </div>
         )}
 
@@ -154,6 +179,43 @@ export default function GraphScreen() {
               </button>
             </li>
           ))}
+        </ul>
+
+        <div className="mt-7 flex items-baseline justify-between gap-2">
+          <h2 className="text-2xl">Сообщества: {c.communities.length}</h2>
+          {activeCommunity && (
+            <button type="button" className="textlink text-sm" onClick={() => selectCommunity(null)}>Сбросить</button>
+          )}
+        </div>
+        {c.communities.length === 0 && <p className="text-room-soft">Связанных групп повышенного риска нет.</p>}
+        <ul className="mt-2">
+          {c.communities.slice(0, 12).map((comm) => {
+            const active = activeCommunity?.community_id === comm.community_id;
+            const swatch = communityColor.get(comm.community_id) ?? "#45d0ea";
+            return (
+              <li key={comm.community_id}>
+                <button
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => selectCommunity(active ? null : comm.community_id)}
+                  className={`mb-1.5 w-full rounded-xl px-3.5 py-2.5 text-left ${active ? "bg-[#24347c] ring-2 ring-sky" : "bg-paper hover:bg-room-lift"}`}
+                >
+                  <span className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-2 font-semibold">
+                      <i className="inline-block size-2.5 shrink-0 rounded-full" style={{ background: swatch }} aria-hidden="true" />
+                      <span>{comm.community_id}: {comm.label}</span>
+                    </span>
+                    <span className="text-sm font-bold text-room-soft">{comm.max_risk_score}</span>
+                  </span>
+                  <span className="mt-0.5 block text-[14px] text-room-soft">
+                    {counted(comm.size, "счёт", "счёта", "счетов")}, {moneyShort(comm.total_volume)}
+                    {comm.has_cycle && " · Кольцо"}
+                    {comm.has_relay && " · Цепочка"}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
         </ul>
         <details className="mt-6">
           <summary className="font-semibold">Счета на экране списком: {listed.length}</summary>
@@ -178,11 +240,18 @@ export default function GraphScreen() {
             onEngineStop={() => { if (mustFit.current) { mustFit.current = false; fit(); } }}
             nodeLabel={(n) => `${n.id}, риск ${n.score}`}
             nodeCanvasObject={(n, ctx, scale) => {
-              const r = radius(n, chain ? "" : focus);
+              const r = radius(n, chain || activeCommunity ? "" : focus);
               ctx.globalAlpha = dimNode(n.id) ? 0.22 : 1;
-              if ((!chain && n.id === focus) || n.id === lit) {
+              if (colorCommunities && n.community && communityColor.has(n.community)) {
                 ctx.beginPath();
-                ctx.arc(n.x!, n.y!, r + 5, 0, 2 * Math.PI);
+                ctx.arc(n.x!, n.y!, r + 3.2, 0, 2 * Math.PI);
+                ctx.strokeStyle = communityColor.get(n.community)!;
+                ctx.lineWidth = 2;
+                ctx.stroke();
+              }
+              if ((!chain && !activeCommunity && n.id === focus) || n.id === lit) {
+                ctx.beginPath();
+                ctx.arc(n.x!, n.y!, r + 5.5, 0, 2 * Math.PI);
                 ctx.strokeStyle = "#45d0ea";
                 ctx.lineWidth = 1.6;
                 ctx.stroke();
@@ -218,7 +287,14 @@ export default function GraphScreen() {
         )}
 
         <div className="pointer-events-none absolute inset-x-5 top-4 flex flex-wrap justify-between gap-x-6 gap-y-1 font-semibold">
-          <span>{chain ? CHAIN_NAME[chain.kind] : `${focus} и соседи`}: {counted(data.nodes.length, "счёт", "счёта", "счетов")}, {counted(data.links.length, "связь", "связи", "связей")}</span>
+          <span>
+            {chain
+              ? CHAIN_NAME[chain.kind]
+              : activeCommunity
+                ? `${activeCommunity.community_id} — ${activeCommunity.label}`
+                : `${focus} и соседи`}
+            : {counted(data.nodes.length, "счёт", "счёта", "счетов")}, {counted(data.links.length, "связь", "связи", "связей")}
+          </span>
           <span className="flex gap-4">
             {LEVELS.map((l) => <span key={l} className="inline-flex items-center gap-1.5"><LevelShape level={l} color={LEVEL[l].color} />{LEVEL[l].name}</span>)}
           </span>

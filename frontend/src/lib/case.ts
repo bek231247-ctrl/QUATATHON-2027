@@ -1,4 +1,4 @@
-import type { Account, AnalyzeResponse, Chain, Transaction } from "../api/types";
+import type { Account, AnalyzeResponse, Chain, Community, Transaction } from "../api/types";
 import { parseTime } from "./format";
 import { ALERT } from "./risk";
 
@@ -27,6 +27,8 @@ export interface Case {
   history: Map<string, Transaction[]>;
   suspicious: Transaction[];
   chains: CaseChain[];
+  communities: Community[];
+  communityByAccount: Map<string, Community>;
 }
 
 export function openCase(name: string, data: AnalyzeResponse): Case {
@@ -41,11 +43,18 @@ export function openCase(name: string, data: AnalyzeResponse): Case {
       else history.set(id, [t]);
     }
   }
+  const communities = data.communities ?? [];
+  const communityByAccount = new Map<string, Community>();
+  for (const comm of communities) {
+    for (const accId of comm.accounts) communityByAccount.set(accId, comm);
+  }
   return {
     name, data, tx, account, history,
     suspicious: data.transactions.filter((t) => t.risk_score >= ALERT).sort((a, b) => b.risk_score - a.risk_score),
     chains: data.chains.map((c) => describeChain(c, tx)).filter((c) => c !== null)
       .sort((a, b) => b.score - a.score || b.total_amount - a.total_amount),
+    communities,
+    communityByAccount,
   };
 }
 

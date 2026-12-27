@@ -1,5 +1,5 @@
 import { ContractError, toContract } from "./adapter";
-import type { AnalyzeResponse } from "./types";
+import type { AccountExplanation, AnalyzeResponse } from "./types";
 
 /** The only module that talks to the server. */
 
@@ -21,6 +21,50 @@ export class ApiError extends Error {
 
 export function analyze(file: File, onStage: OnStage, signal: AbortSignal): Promise<AnalyzeResponse> {
   return IS_MOCK ? analyzeMock(onStage, signal) : analyzeHttp(file, onStage, signal);
+}
+
+/** Optional backend call for ethical draft account explanation; returns null to use local fallback. */
+export async function explainAccount(
+  accountId: string,
+  jobId?: string,
+  review?: { status?: string; note?: string },
+): Promise<AccountExplanation | null> {
+  if (IS_MOCK) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15_000);
+  try {
+    const resp = await fetch(`${BASE}/api/assistant/explain-account`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        account_id: accountId,
+        ...(jobId ? { job_id: jobId } : {}),
+        ...(review?.status ? { analyst_status: review.status } : {}),
+        ...(review?.note ? { analyst_note: review.note } : {}),
+      }),
+      signal: controller.signal,
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as Partial<AccountExplanation>;
+    if (!data || typeof data.summary !== "string" || !data.summary.trim()) return null;
+    return {
+      account_id: data.account_id ?? accountId,
+      is_draft: true,
+      source: data.source === "llm" ? "llm" : "deterministic_fallback",
+      disclaimer: data.disclaimer ?? "Черновик подсказки для аналитика. Решение принимает человек.",
+      summary: data.summary,
+      risk_score: typeof data.risk_score === "number" ? data.risk_score : 0,
+      risk_level: data.risk_level ?? "low",
+      reasons: Array.isArray(data.reasons) ? data.reasons : [],
+      neighbors: Array.isArray(data.neighbors) ? data.neighbors : [],
+      transaction_ids: Array.isArray(data.transaction_ids) ? data.transaction_ids : [],
+      community_id: data.community_id ?? null,
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function build(body: unknown, onStage: OnStage): AnalyzeResponse {

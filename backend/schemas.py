@@ -93,6 +93,7 @@ class AccountOut(BaseModel):
     total_volume: float = Field(ge=0.0)
     tags: list[str] = Field(default_factory=list)
     reasons: list[Reason] = Field(default_factory=list)
+    community_id: Optional[str] = None
 
 
 class EdgeOut(BaseModel):
@@ -102,6 +103,20 @@ class EdgeOut(BaseModel):
     total_amount: float = Field(ge=0.0)
     risk_score: int = Field(ge=0, le=100)
     is_suspicious: bool
+
+
+class CommunityOut(BaseModel):
+    community_id: str
+    label: str
+    accounts: list[str]
+    size: int = Field(ge=2)
+    tx_count: int = Field(ge=0)
+    total_volume: float = Field(ge=0.0)
+    max_risk_score: int = Field(ge=0, le=100)
+    risk_level: RiskLevel
+    has_cycle: bool = False
+    has_relay: bool = False
+    reason_codes: list[str] = Field(default_factory=list)
 
 
 class SummaryOut(BaseModel):
@@ -118,3 +133,25 @@ class AnalyzeResponse(BaseModel):
     transactions: list[TransactionOut]
     accounts: list[AccountOut]
     edges: list[EdgeOut]
+    communities: list[CommunityOut] = Field(default_factory=list)
+
+
+class AccountExplainRequest(BaseModel):
+    account_id: str
+    job_id: Optional[str] = None
+    analyst_status: Optional[str] = None
+    analyst_note: Optional[str] = None
+
+
+class AccountExplainResponse(BaseModel):
+    account_id: str
+    is_draft: Literal[True] = True
+    source: Literal["llm", "deterministic_fallback"]
+    disclaimer: str
+    summary: str
+    risk_score: int = Field(ge=0, le=100)
+    risk_level: RiskLevel
+    reasons: list[Reason] = Field(default_factory=list)
+    neighbors: list[str] = Field(default_factory=list)
+    transaction_ids: list[str] = Field(default_factory=list)
+    community_id: Optional[str] = None

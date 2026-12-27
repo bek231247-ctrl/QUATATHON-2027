@@ -12,6 +12,7 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
+from backend.assistant import explain_account
 from backend.csv_loader import (
     CSVValidationError,
     extract_multipart_file,
@@ -20,7 +21,13 @@ from backend.csv_loader import (
 )
 from backend.engine_adapter import analyze_transactions, is_fraud_engine_available
 from backend.results_exporter import format_results_csv, save_results_csv
-from backend.schemas import ALERT_THRESHOLD, AnalyzeResponse, CONTRACT_VERSION
+from backend.schemas import (
+    ALERT_THRESHOLD,
+    AccountExplainRequest,
+    AccountExplainResponse,
+    AnalyzeResponse,
+    CONTRACT_VERSION,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RESULTS_OUTPUT_PATH = REPO_ROOT / "results.csv"
@@ -238,6 +245,30 @@ async def save_results_endpoint(
         "flagged_transactions": result.summary.flagged_transactions,
         "alert_threshold": ALERT_THRESHOLD,
     }
+
+
+@app.post("/api/assistant/explain-account", response_model=AccountExplainResponse)
+def explain_account_endpoint(payload: AccountExplainRequest) -> AccountExplainResponse:
+    """Return an ethical draft investigation summary for an account (LLM or deterministic fallback)."""
+    result = _get_cached_job(payload.job_id)
+    account_id = payload.account_id.strip()
+    if not account_id:
+        raise HTTPException(
+            status_code=400,
+            detail={"error": "Field 'account_id' must be non-empty."},
+        )
+    try:
+        return explain_account(
+            result,
+            account_id=account_id,
+            analyst_status=payload.analyst_status,
+            analyst_note=payload.analyst_note,
+        )
+    except KeyError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail={"error": f"Account '{account_id}' not found in analysis job."},
+        ) from exc
 
 
 if __name__ == "__main__":

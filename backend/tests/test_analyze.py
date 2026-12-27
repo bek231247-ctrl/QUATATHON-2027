@@ -59,7 +59,8 @@ def test_analyze_use_sample_case_scale_reasons_and_determinism() -> None:
     assert parsed.summary.max_risk_score == max(
         tx.risk_score for tx in parsed.transactions
     )
-    assert set(body.keys()) == {"job_id", "summary", "transactions", "accounts", "edges"}
+    assert {"job_id", "summary", "transactions", "accounts", "edges"}.issubset(body.keys())
+    assert isinstance(body.get("communities"), list)
     assert set(body["summary"].keys()) == {
         "total_transactions",
         "flagged_transactions",
@@ -567,3 +568,95 @@ def test_engine_adapter_falls_back_when_engine_crashes_or_bad_length(monkeypatch
     bad_len_resp = client.post("/api/analyze", json={"use_sample": True})
     assert bad_len_resp.status_code == 200
     assert bad_len_resp.json() == baseline_body
+
+
+def test_communities_detected_with_cycle_and_relay() -> None:
+    resp = client.post("/api/analyze", json={"use_sample": True})
+    assert resp.status_code == 200
+    parsed = AnalyzeResponse.model_validate(resp.json())
+
+    assert len(parsed.communities) > 0
+    assert any(comm.has_cycle for comm in parsed.communities)
+    assert any(comm.has_relay for comm in parsed.communities)
+
+    comm_ids = {comm.community_id for comm in parsed.communities}
+    for comm in parsed.communities:
+        assert comm.size == len(comm.accounts) >= 2
+        assert 0 <= comm.max_risk_score <= 100
+        assert comm.risk_level == _expected_level(comm.max_risk_score)
+        assert comm.total_volume >= 0.0
+
+    for acc in parsed.accounts:
+        if acc.community_id is not None:
+            assert acc.community_id in comm_ids
+
+
+def test_assistant_explain_account_deterministic_fallback(monkeypatch) -> None:
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    analyze_resp = client.post("/api/analyze", json={"use_sample": True})
+    assert analyze_resp.status_code == 200
+    data = analyze_resp.json()
+    top_acc = max(data["accounts"], key=lambda a: a["risk_score"])["account_id"]
+
+    exp_resp = client.post(
+        "/api/assistant/explain-account",
+        json={
+            "account_id": top_acc,
+            "job_id": data["job_id"],
+            "analyst_status": "На проверке",
+            "analyst_note": "Сверить назначение платежей",
+        },
+    )
+    assert exp_resp.status_code == 200
+    exp = exp_resp.json()
+    assert exp["account_id"] == top_acc
+    assert exp["is_draft"] is True
+    assert exp["source"] == "deterministic_fallback"
+    assert "черновик" in exp["disclaimer"].lower()
+    assert "Сверить назначение платежей" in exp["summary"]
+    assert 1 <= len(exp["reasons"]) <= 3
+    assert len(exp["neighbors"]) > 0
+    assert len(exp["transaction_ids"]) > 0
+    lowered = exp["summary"].lower()
+    for bad in ("винов", "заблок", "преступник", "мошенник"):
+        assert bad not in lowered
+
+
+def test_assistant_explain_account_404_unknown_account() -> None:
+    analyze_resp = client.post("/api/analyze", json={"use_sample": True})
+    assert analyze_resp.status_code == 200
+    job_id = analyze_resp.json()["job_id"]
+
+    resp = client.post(
+        "/api/assistant/explain-account",
+        json={"account_id": "ACC_DOES_NOT_EXIST", "job_id": job_id},
+    )
+    assert resp.status_code == 404
+
+
+def test_assistant_llm_error_falls_back_cleanly(monkeypatch) -> None:
+    import urllib.error
+    import urllib.request
+
+    monkeypatch.setenv("LLM_API_KEY", "test-key-not-real")
+
+    def boom(*_args, **_kwargs):
+        raise urllib.error.URLError("offline")
+
+    monkeypatch.setattr(urllib.request, "urlopen", boom)
+
+    analyze_resp = client.post("/api/analyze", json={"use_sample": True})
+    assert analyze_resp.status_code == 200
+    data = analyze_resp.json()
+    acc_id = data["accounts"][0]["account_id"]
+
+    exp_resp = client.post(
+        "/api/assistant/explain-account",
+        json={"account_id": acc_id, "job_id": data["job_id"]},
+    )
+    assert exp_resp.status_code == 200
+    exp = exp_resp.json()
+    assert exp["is_draft"] is True
+    assert exp["source"] == "deterministic_fallback"
