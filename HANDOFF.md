@@ -22,6 +22,10 @@
   - Updated `backend/sample_data.py` to `CASE.md` format (`use_sample: true` checks `contracts/sample_transactions.csv` → `transactions.csv` → `backend/sample_data.py`).
   - Verified: `python -m pytest backend/tests -v` (15 passed) and live `uvicorn` smoke check (`GET /health`, `POST /api/analyze`, `GET /api/results.csv`).
 - **[Docs Sync]** Synced folder ownership in `AGENTS.md` (`backend/` -> Antigravity, `fraud_engine/` -> Friend 1, `frontend/` -> Friend 2) to match `CLAUDE.md` and `HANDOFF.md`. No changes to `contracts/api.json`.
+- **[Backend Engine Adapter Audit]**
+  - Checked `origin/feat/fraud-engine` (`8265d0f`): `fraud_engine/` is not merged into `main` yet (`fraud_engine_connected: false` on `main`), but its `analyze`/`score_transactions` interface (`0..100`, `low`/`medium`/`high`, 1–3 Russian `reasons` including `CYCLE_RETURN`, `PASS_THROUGH_SOURCE`, `NORMAL_ACTIVITY`) is verified compatible with `backend/engine_adapter.py`.
+  - Hardened `backend/engine_adapter.py`: `REPO_ROOT` `sys.path` safety, `try/except` fallback on engine import/runtime/shape errors, alias & metadata backfill (`sender_account`/`receiver_account`, `transaction_id`/`tx_id`), `risk_score` clamping + `risk_level` sync, strict 1–3 `reasons` normalization on transactions and accounts, and dict-response normalization.
+  - Verified: `python -m pytest backend/tests -v` (19 passed) + live `uvicorn` smoke check (`GET /health` -> `fraud_engine_connected: false`, `POST /api/analyze` `use_sample: true` -> `job_6cae11c23f3a`, 12 tx, 6 accounts, 4 flagged, max_risk=100). No changes to `contracts/api.json`.
 
 ## Active Risks / Assumptions
 - CORS must be enabled on `backend/` for local frontend dev.

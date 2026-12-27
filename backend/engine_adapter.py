@@ -5,9 +5,12 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
+import logging
 import statistics
+import sys
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Callable
 
 from backend.schemas import (
@@ -24,8 +27,12 @@ from backend.schemas import (
 )
 
 SEVERITY_RANK: dict[RiskLevel, int] = {"high": 3, "medium": 2, "low": 1}
+VALID_SEVERITIES = frozenset(SEVERITY_RANK.keys())
 
 BASELINE_REASON_CODES = frozenset({"NORMAL_ACTIVITY", "NORMAL_ACCOUNT_ACTIVITY"})
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+logger = logging.getLogger(__name__)
 
 STRUCTURING_RANGES: tuple[tuple[float, float], ...] = (
     (9500.0, 9999.99),
@@ -36,9 +43,15 @@ STRUCTURING_RANGES: tuple[tuple[float, float], ...] = (
 
 
 def _get_engine_callable() -> Callable[[list[dict[str, Any]]], Any] | None:
+    if (REPO_ROOT / "fraud_engine").is_dir() and str(REPO_ROOT) not in sys.path:
+        sys.path.append(str(REPO_ROOT))
+
     try:
         module = importlib.import_module("fraud_engine")
     except ImportError:
+        return None
+    except Exception as exc:
+        logger.warning("Failed to import fraud_engine: %s", exc)
         return None
 
     for attr in ("analyze", "score_transactions"):
@@ -408,17 +421,237 @@ def aggregate_response(
     )
 
 
-def _normalize_engine_tx_item(item: dict[str, Any]) -> dict[str, Any]:
-    normalized = dict(item)
-    tx_id = normalized.get("tx_id") or normalized.get("transaction_id")
+def _normalize_reasons(
+    raw_reasons: Any,
+    score: int,
+    *,
+    is_account: bool = False,
+) -> list[Reason]:
+    """Normalize arbitrary engine reasons into 1..3 validated Reason entries."""
+    best_by_code: dict[str, Reason] = {}
+    fallback_severity = risk_level_from_score(score)
+
+    if isinstance(raw_reasons, (list, tuple)):
+        for idx, entry in enumerate(raw_reasons):
+            reason: Reason | None = None
+            if isinstance(entry, Reason):
+                reason = entry
+            elif isinstance(entry, dict):
+                raw_code = entry.get("code")
+                code = str(raw_code).strip() if raw_code is not None and str(raw_code).strip() else "RISK_SIGNAL"
+                raw_sev = str(entry.get("severity") or "").strip().lower()
+                severity: RiskLevel = raw_sev if raw_sev in VALID_SEVERITIES else fallback_severity  # type: ignore[assignment]
+                raw_msg = entry.get("message")
+                message = str(raw_msg).strip() if raw_msg is not None and str(raw_msg).strip() else code
+                reason = Reason(code=code, severity=severity, message=message)
+            elif isinstance(entry, str) and entry.strip():
+                code = "RISK_SIGNAL" if idx == 0 else f"RISK_SIGNAL_{idx + 1}"
+                reason = Reason(code=code, severity=fallback_severity, message=entry.strip())
+
+            if reason is not None:
+                existing = best_by_code.get(reason.code)
+                if (
+                    existing is None
+                    or SEVERITY_RANK[reason.severity] > SEVERITY_RANK[existing.severity]
+                ):
+                    best_by_code[reason.code] = reason
+
+    ordered = sorted(
+        best_by_code.values(),
+        key=lambda r: SEVERITY_RANK[r.severity],
+        reverse=True,
+    )
+    if ordered:
+        return ordered[:3]
+
+    if score >= MEDIUM_RISK_THRESHOLD:
+        return [
+            Reason(
+                code="RISK_SIGNAL_DETECTED",
+                severity=fallback_severity,
+                message="Выявлен повышенный уровень риска по совокупности признаков",
+            )
+        ]
+    if is_account:
+        return [
+            Reason(
+                code="NORMAL_ACCOUNT_ACTIVITY",
+                severity="low",
+                message="По счёту не выявлено аномальных паттернов операций",
+            )
+        ]
+    return [
+        Reason(
+            code="NORMAL_ACTIVITY",
+            severity="low",
+            message=(
+                "Операция соответствует обычному профилю активности, "
+                "явных признаков риска не выявлено"
+            ),
+        )
+    ]
+
+
+def _normalize_engine_tx_item(
+    item: dict[str, Any],
+    source_tx: NormalizedTransaction | None = None,
+) -> TransactionOut:
+    if not isinstance(item, dict):
+        raise ValueError(f"Expected transaction dict from fraud_engine, got {type(item).__name__}")
+
+    merged: dict[str, Any] = source_tx.model_dump() if source_tx is not None else {}
+    for key, value in item.items():
+        if value is not None:
+            merged[key] = value
+
+    tx_id = merged.get("tx_id") or merged.get("transaction_id")
     if tx_id is not None:
-        normalized.setdefault("tx_id", tx_id)
-        normalized.setdefault("transaction_id", tx_id)
-    if "risk_score" in normalized:
-        score = _normalize_score(normalized["risk_score"])
-        normalized["risk_score"] = score
-        normalized.setdefault("risk_level", risk_level_from_score(score))
-    return normalized
+        tx_id_str = str(tx_id).strip()
+        merged["tx_id"] = tx_id_str
+        merged["transaction_id"] = tx_id_str
+
+    from_account = merged.get("from_account") or merged.get("sender_account")
+    if from_account is not None:
+        merged["from_account"] = str(from_account).strip()
+
+    to_account = merged.get("to_account") or merged.get("receiver_account")
+    if to_account is not None:
+        merged["to_account"] = str(to_account).strip()
+
+    score = _normalize_score(item.get("risk_score", 0))
+    merged["risk_score"] = score
+    merged["risk_level"] = risk_level_from_score(score)
+    merged["reasons"] = _normalize_reasons(item.get("reasons"), score, is_account=False)
+    merged.setdefault("currency", "KZT")
+
+    return TransactionOut.model_validate(merged)
+
+
+def _normalize_engine_dict_response(
+    raw_result: dict[str, Any],
+    job_id: str,
+    transactions: list[NormalizedTransaction],
+) -> AnalyzeResponse:
+    raw_txs = raw_result.get("transactions")
+    if not isinstance(raw_txs, list) or len(raw_txs) != len(transactions):
+        raise ValueError("fraud_engine dict response must include 'transactions' matching input length")
+
+    source_by_id = {tx.tx_id: tx for tx in transactions}
+    scored_transactions: list[TransactionOut] = []
+    for idx, item in enumerate(raw_txs):
+        if not isinstance(item, dict):
+            raise ValueError("Each item in fraud_engine 'transactions' must be a dict")
+        item_id = str(item.get("tx_id") or item.get("transaction_id") or "").strip()
+        source_tx = source_by_id.get(item_id) or transactions[idx]
+        scored_transactions.append(_normalize_engine_tx_item(item, source_tx))
+
+    resolved_job_id = str(raw_result.get("job_id") or job_id)
+    base_response = aggregate_response(resolved_job_id, scored_transactions)
+
+    raw_accounts = raw_result.get("accounts")
+    if isinstance(raw_accounts, list) and raw_accounts:
+        agg_accounts = {acc.account_id: acc for acc in base_response.accounts}
+        normalized_accounts: list[AccountOut] = []
+        for raw_acc in raw_accounts:
+            if not isinstance(raw_acc, dict):
+                continue
+            acc_id = str(raw_acc.get("account_id") or "").strip()
+            if not acc_id:
+                continue
+            base_acc = agg_accounts.get(acc_id)
+            acc_score = _normalize_score(
+                raw_acc.get("risk_score", base_acc.risk_score if base_acc else 0)
+            )
+            acc_tags = (
+                list(raw_acc["tags"])
+                if isinstance(raw_acc.get("tags"), list)
+                else (list(base_acc.tags) if base_acc else [])
+            )
+            acc_reasons = _normalize_reasons(raw_acc.get("reasons"), acc_score, is_account=True)
+            normalized_accounts.append(
+                AccountOut(
+                    account_id=acc_id,
+                    risk_score=acc_score,
+                    risk_level=risk_level_from_score(acc_score),
+                    in_count=int(
+                        raw_acc.get("in_count", base_acc.in_count if base_acc else 0)
+                    ),
+                    out_count=int(
+                        raw_acc.get("out_count", base_acc.out_count if base_acc else 0)
+                    ),
+                    total_volume=round(
+                        float(
+                            raw_acc.get(
+                                "total_volume",
+                                base_acc.total_volume if base_acc else 0.0,
+                            )
+                        ),
+                        2,
+                    ),
+                    tags=acc_tags,
+                    reasons=acc_reasons,
+                )
+            )
+        accounts = normalized_accounts if normalized_accounts else base_response.accounts
+    else:
+        accounts = base_response.accounts
+
+    raw_edges = raw_result.get("edges")
+    if isinstance(raw_edges, list) and raw_edges:
+        agg_edges = {(e.source, e.target): e for e in base_response.edges}
+        normalized_edges: list[EdgeOut] = []
+        for raw_edge in raw_edges:
+            if not isinstance(raw_edge, dict):
+                continue
+            source = str(raw_edge.get("source") or "").strip()
+            target = str(raw_edge.get("target") or "").strip()
+            if not source or not target:
+                continue
+            base_edge = agg_edges.get((source, target))
+            edge_score = _normalize_score(
+                raw_edge.get("risk_score", base_edge.risk_score if base_edge else 0)
+            )
+            normalized_edges.append(
+                EdgeOut(
+                    source=source,
+                    target=target,
+                    tx_count=int(
+                        raw_edge.get("tx_count", base_edge.tx_count if base_edge else 0)
+                    ),
+                    total_amount=round(
+                        float(
+                            raw_edge.get(
+                                "total_amount",
+                                base_edge.total_amount if base_edge else 0.0,
+                            )
+                        ),
+                        2,
+                    ),
+                    risk_score=edge_score,
+                    is_suspicious=edge_score >= HIGH_RISK_THRESHOLD,
+                )
+            )
+        edges = normalized_edges if normalized_edges else base_response.edges
+    else:
+        edges = base_response.edges
+
+    summary = SummaryOut(
+        total_transactions=len(scored_transactions),
+        flagged_transactions=sum(
+            1 for tx in scored_transactions if tx.risk_score >= HIGH_RISK_THRESHOLD
+        ),
+        total_accounts=len(accounts),
+        max_risk_score=max((tx.risk_score for tx in scored_transactions), default=0),
+        total_amount=round(sum(tx.amount for tx in scored_transactions), 2),
+    )
+
+    return AnalyzeResponse(
+        job_id=resolved_job_id,
+        summary=summary,
+        transactions=scored_transactions,
+        accounts=accounts,
+        edges=edges,
+    )
 
 
 def analyze_transactions(transactions: list[NormalizedTransaction]) -> AnalyzeResponse:
@@ -427,15 +660,32 @@ def analyze_transactions(transactions: list[NormalizedTransaction]) -> AnalyzeRe
     engine_fn = _get_engine_callable()
 
     if engine_fn is not None:
-        raw_result = engine_fn([tx.model_dump() for tx in transactions])
-        if isinstance(raw_result, dict):
-            return AnalyzeResponse.model_validate(raw_result)
-        if isinstance(raw_result, list):
-            scored = [
-                TransactionOut.model_validate(_normalize_engine_tx_item(item))
-                for item in raw_result
-            ]
-            return aggregate_response(job_id, scored)
+        try:
+            raw_result = engine_fn([tx.model_dump() for tx in transactions])
+            if isinstance(raw_result, dict):
+                return _normalize_engine_dict_response(raw_result, job_id, transactions)
+            if isinstance(raw_result, list):
+                if len(raw_result) != len(transactions):
+                    raise ValueError(
+                        f"fraud_engine returned {len(raw_result)} rows for {len(transactions)} inputs"
+                    )
+                source_by_id = {tx.tx_id: tx for tx in transactions}
+                scored: list[TransactionOut] = []
+                for idx, item in enumerate(raw_result):
+                    if not isinstance(item, dict):
+                        raise ValueError("fraud_engine list items must be dicts")
+                    item_id = str(item.get("tx_id") or item.get("transaction_id") or "").strip()
+                    source_tx = source_by_id.get(item_id) or transactions[idx]
+                    scored.append(_normalize_engine_tx_item(item, source_tx))
+                return aggregate_response(job_id, scored)
+            raise TypeError(
+                f"Unsupported fraud_engine return type: {type(raw_result).__name__}"
+            )
+        except Exception as exc:
+            logger.warning(
+                "fraud_engine execution failed; using deterministic fallback: %s",
+                exc,
+            )
 
     scored_fallback = _score_with_fallback_rules(transactions)
     return aggregate_response(job_id, scored_fallback)

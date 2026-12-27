@@ -8,7 +8,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from backend import main as main_module
+from backend import engine_adapter, main as main_module
 from backend.main import app
 from backend.results_exporter import save_results_csv
 from backend.schemas import ALERT_THRESHOLD, AnalyzeResponse, CONTRACT_VERSION
@@ -365,3 +365,205 @@ def test_cors_headers_on_preflight_and_post() -> None:
     )
     assert post_resp.status_code == 200
     assert post_resp.headers.get("access-control-allow-origin") == "*"
+
+
+def test_engine_adapter_accepts_fraud_engine_list_format(monkeypatch) -> None:
+    def fake_engine(rows):
+        out = []
+        for idx, row in enumerate(rows):
+            item = dict(row)
+            if idx == 0:
+                item["risk_score"] = 85
+                item["risk_level"] = "high"
+                item["reasons"] = [
+                    {
+                        "code": "CYCLE_RETURN",
+                        "severity": "high",
+                        "message": "Деньги вернулись по кругу: A → B → C → A",
+                    },
+                    {
+                        "code": "PASS_THROUGH_SOURCE",
+                        "severity": "medium",
+                        "message": "Получатель в течение часа переслал почти всю эту сумму дальше",
+                    },
+                ]
+            else:
+                item["risk_score"] = 0
+                item["risk_level"] = "low"
+                item["reasons"] = [
+                    {
+                        "code": "NORMAL_ACTIVITY",
+                        "severity": "low",
+                        "message": "Явных признаков риска не выявлено",
+                    }
+                ]
+            out.append(item)
+        return out
+
+    monkeypatch.setattr(engine_adapter, "_get_engine_callable", lambda: fake_engine)
+
+    resp = client.post("/api/analyze", json={"use_sample": True})
+    assert resp.status_code == 200
+    data = AnalyzeResponse.model_validate(resp.json())
+
+    assert data.transactions[0].risk_score == 85
+    assert data.transactions[0].risk_level == "high"
+    assert [r.code for r in data.transactions[0].reasons] == [
+        "CYCLE_RETURN",
+        "PASS_THROUGH_SOURCE",
+    ]
+    assert data.transactions[1].risk_score == 0
+    assert data.transactions[1].risk_level == "low"
+    assert data.transactions[1].reasons[0].code == "NORMAL_ACTIVITY"
+    assert data.summary.flagged_transactions == 1
+    assert data.summary.max_risk_score == 85
+
+    for acc in data.accounts:
+        assert 1 <= len(acc.reasons) <= 3
+        assert acc.risk_level == _expected_level(acc.risk_score)
+    assert any(edge.is_suspicious for edge in data.edges)
+
+
+def test_engine_adapter_normalizes_aliases_scores_and_reasons(monkeypatch) -> None:
+    def messy_engine(rows):
+        # Drop metadata fields, use CASE aliases, out-of-range floats, wrong risk_level, empty/excess reasons
+        return [
+            {
+                "transaction_id": rows[0]["tx_id"],
+                "sender_account": rows[0]["from_account"],
+                "receiver_account": rows[0]["to_account"],
+                "risk_score": 125.7,
+                "risk_level": "LOW",
+                "reasons": [
+                    {"code": "R1", "severity": "low", "message": "m1"},
+                    {"code": "R2", "severity": "HIGH", "message": "m2"},
+                    {"code": "R3", "severity": "medium", "message": "m3"},
+                    {"code": "R4", "severity": "high", "message": "m4"},
+                    {"code": "R5", "severity": "low", "message": "m5"},
+                ],
+            },
+            {
+                "transaction_id": rows[1]["tx_id"],
+                "sender_account": rows[1]["from_account"],
+                "receiver_account": rows[1]["to_account"],
+                "risk_score": -3.2,
+                "risk_level": "HIGH",
+                "reasons": [],
+            },
+            {
+                "transaction_id": rows[2]["tx_id"],
+                "risk_score": 55,
+                "reasons": [],
+            },
+        ]
+
+    csv_content = (
+        "transaction_id,timestamp,sender_account,receiver_account,amount,channel,city,sender_account_age_days\n"
+        "T1,2026-11-14 10:00:00,A1,A2,1000,mobile,Алматы,100\n"
+        "T2,2026-11-14 11:00:00,A2,A3,2000,web,Астана,200\n"
+        "T3,2026-11-14 12:00:00,A3,A1,3000,card,Актобе,300\n"
+    ).encode("utf-8")
+
+    monkeypatch.setattr(engine_adapter, "_get_engine_callable", lambda: messy_engine)
+
+    resp = client.post(
+        "/api/analyze",
+        files={"file": ("tx.csv", csv_content, "text/csv")},
+    )
+    assert resp.status_code == 200
+    parsed = AnalyzeResponse.model_validate(resp.json())
+    by_id = {tx.transaction_id: tx for tx in parsed.transactions}
+
+    # Clamped score, corrected risk_level, 3 reasons prioritized by severity, backfilled metadata
+    assert by_id["T1"].risk_score == 100
+    assert by_id["T1"].risk_level == "high"
+    assert len(by_id["T1"].reasons) == 3
+    assert by_id["T1"].reasons[0].severity == "high"
+    assert by_id["T1"].reasons[1].severity == "high"
+    assert by_id["T1"].currency == "KZT"
+    assert by_id["T1"].channel == "mobile"
+    assert by_id["T1"].city == "Алматы"
+
+    assert by_id["T2"].risk_score == 0
+    assert by_id["T2"].risk_level == "low"
+    assert len(by_id["T2"].reasons) == 1
+    assert by_id["T2"].reasons[0].code == "NORMAL_ACTIVITY"
+
+    assert by_id["T3"].risk_score == 55
+    assert by_id["T3"].risk_level == "medium"
+    assert len(by_id["T3"].reasons) == 1
+    assert by_id["T3"].reasons[0].code == "RISK_SIGNAL_DETECTED"
+
+
+def test_engine_adapter_normalizes_dict_response(monkeypatch) -> None:
+    def dict_engine(rows):
+        # Missing job_id, summary.total_amount, accounts[].risk_level, accounts[].reasons
+        return {
+            "transactions": [
+                {
+                    "tx_id": row["tx_id"],
+                    "risk_score": 80 if idx == 0 else 10,
+                    "reasons": (
+                        [{"code": "CYCLE_RETURN", "severity": "high", "message": "cycle"}]
+                        if idx == 0
+                        else []
+                    ),
+                }
+                for idx, row in enumerate(rows)
+            ],
+            "accounts": [
+                {
+                    "account_id": rows[0]["from_account"],
+                    "risk_score": 80,
+                }
+            ],
+        }
+
+    csv_content = (
+        "transaction_id,timestamp,sender_account,receiver_account,amount,channel,city,sender_account_age_days\n"
+        "T1,2026-11-14 10:00:00,A1,A2,5000,mobile,Алматы,100\n"
+        "T2,2026-11-14 11:00:00,A2,A3,3000,web,Астана,200\n"
+    ).encode("utf-8")
+
+    monkeypatch.setattr(engine_adapter, "_get_engine_callable", lambda: dict_engine)
+
+    resp = client.post(
+        "/api/analyze",
+        files={"file": ("tx.csv", csv_content, "text/csv")},
+    )
+    assert resp.status_code == 200
+    parsed = AnalyzeResponse.model_validate(resp.json())
+
+    assert parsed.job_id.startswith("job_")
+    assert parsed.summary.total_amount == 8000.0
+    assert parsed.summary.flagged_transactions == 1
+    assert parsed.summary.max_risk_score == 80
+    assert parsed.summary.total_accounts == 1
+    assert parsed.accounts[0].account_id == "A1"
+    assert parsed.accounts[0].risk_level == "high"
+    assert parsed.accounts[0].out_count == 1
+    assert parsed.accounts[0].total_volume == 5000.0
+    assert 1 <= len(parsed.accounts[0].reasons) <= 3
+
+
+def test_engine_adapter_falls_back_when_engine_crashes_or_bad_length(monkeypatch) -> None:
+    monkeypatch.setattr(engine_adapter, "_get_engine_callable", lambda: None)
+    baseline_resp = client.post("/api/analyze", json={"use_sample": True})
+    assert baseline_resp.status_code == 200
+    baseline_body = baseline_resp.json()
+
+    def crashing_engine(_rows):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(engine_adapter, "_get_engine_callable", lambda: crashing_engine)
+    crash_resp = client.post("/api/analyze", json={"use_sample": True})
+    assert crash_resp.status_code == 200
+    assert crash_resp.json() == baseline_body
+
+    def wrong_len_engine(_rows):
+        return []
+
+    monkeypatch.setattr(engine_adapter, "_get_engine_callable", lambda: wrong_len_engine)
+    bad_len_resp = client.post("/api/analyze", json={"use_sample": True})
+    assert bad_len_resp.status_code == 200
+    assert bad_len_resp.json() == baseline_body
