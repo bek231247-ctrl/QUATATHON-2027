@@ -11,8 +11,8 @@
 | Папка | Статус | Зона ответственности |
 | :--- | :--- | :--- |
 | `backend/` | Готов (`main`) | FastAPI + Pydantic v2 + stdlib multipart parser: валидация и нормализация CSV (схема `CASE.md` и обратная совместимость с `contracts/api.json` v0.1.0), агрегация счетов и рёбер графа, REST API (`GET /health`, `POST /api/analyze`, `GET /api/results.csv`, `POST /api/results/save`), CORS (`*`), in-memory кэш запусков (до 20 последних), детерминированный fallback при ошибке движка. |
-| `fraud_engine/` | Готов и интегрирован (`main`) | Только стандартная библиотека Python. Объяснимые детерминированные правила риска на шкале **0–100** (`low`: `0–39`, `medium`: `40–69`, `high`: `70–100`, порог тревоги `70`), 1–3 русские причины на транзакцию и счёт. Собственный признак: `CYCLE_RETURN` (кольцевой возврат денег за 3–5 переводов в пределах 48 ч, суммы ±30%), а также `PASS_THROUGH_TRANSIT`, `PASS_THROUGH_SOURCE`, `AMOUNT_SPIKE`, `STRUCTURING_THRESHOLD`, `BURST_TRANSFERS`, `FAN_IN_RECEIVER`, `NIGHT_OPERATION`, `NEW_ACCOUNT_HIGH_VALUE`. |
-| `frontend/` | Ожидает интеграции | Зона ответственности Friend 2. UI загрузки CSV, вкладки/таблицы (`Данные`, `Риски`, `Граф`), drawer с объяснениями, интерактивный граф, фильтры и экспорт. Backend уже готов к подключению на `http://127.0.0.1:8000` (CORS открыт). |
+| `fraud_engine/` | Готов и интегрирован (`main`) | Только стандартная библиотека Python. Объяснимые детерминированные правила риска на шкале **0–100** (`low`: `0–39`, `medium`: `40–69`, `high`: `70–100`, порог тревоги `70`), 1–3 русские причины на транзакцию и счёт. Собственный признак: `CYCLE_RETURN` (кольцевой возврат денег за 3–5 переводов в пределах 48 ч, суммы ±30%), а также `PASS_THROUGH_TRANSIT`, `PASS_THROUGH_SOURCE`, `AMOUNT_SPIKE`, `STRUCTURING_THRESHOLD`, `BURST_TRANSFERS`, `FAN_IN_RECEIVER`, `NIGHT_OPERATION`, `NEW_ACCOUNT_HIGH_VALUE`, `RELAY_CHAIN`, `COLLECT_AND_FORWARD`, `NEW_RECIPIENT` и модель Isolation Forest (`MODEL_ANOMALY`, до 12 баллов). |
+| `frontend/` | Готов | React + TypeScript + Vite + Tailwind. Загрузка CSV с проверкой, `Обзор`, `Операции`, `Граф` с повтором цепочек, `Экспорт`, панель расследования, демо-режим без сервера. Подробнее: `frontend/README.md`. |
 | `contracts/` | Зафиксирован (`v0.1.0`) | Общий контракт API (`contracts/api.json`) и опциональный `sample_transactions.csv`. |
 
 ### Основные REST-эндпоинты
@@ -28,6 +28,7 @@
 
 ### Зависимости
 - **Python 3.10+** (`fraud_engine/` использует только стандартную библиотеку).
+- **Node.js 22.18+** для `frontend/`.
 - Пакеты backend указаны в `backend/requirements.txt`: `fastapi`, `uvicorn`, `pydantic`, `python-multipart`, `httpx`, `pytest`.
 
 ```powershell
@@ -40,6 +41,13 @@ pip install -r backend/requirements.txt
 
 # 3. Запустить API-сервер из корня репозитория
 python -m uvicorn backend.main:app --reload --port 8000
+
+# 4. Во втором терминале запустить интерфейс: http://localhost:5173
+cd frontend
+npm install
+npm run dev
+# или без сервера, на встроенных вымышленных данных:
+npm run dev:mock
 ```
 
 > Парсинг `multipart/form-data` реализован через stdlib (`email.parser.BytesParser`), поэтому загрузка CSV работает даже без установленного `python-multipart`.
@@ -54,8 +62,14 @@ python -m uvicorn backend.main:app --reload --port 8000
 # Backend (19 тестов)
 python -m pytest backend/tests -v
 
-# Fraud Engine (8 тестов)
+# Fraud Engine (13 тестов)
 python -m unittest discover -s fraud_engine/tests -t . -v
+
+# Сравнение качества на размеченной синтетике
+python -m fraud_engine.evaluate
+
+# Frontend (15 тестов и сборка)
+cd frontend; npm test; npm run build
 ```
 
 ---
@@ -123,6 +137,6 @@ Invoke-RestMethod -Method Get -Uri http://127.0.0.1:8000/api/results.csv
 - [x] **`results.csv` на 1000 строк в корне репозитория:** ровно `transaction_id,risk_score`, UTF-8 без BOM, оценки совпадают с API/UI.
 - [x] **Корневой `README.md`:** архитектура, запуск, зависимости (`backend/requirements.txt`), команды генерации `results.csv`, этика и ограничения.
 - [x] **Демо-данные (`transactions.csv`, 1000 строк):** прогнаны через `fraud_engine/` + `backend/`, проверены пороги и примеры ложных срабатываний.
-- [ ] **Интеграция `frontend/`:** `frontend/package.json`, загрузка CSV, вкладки/таблицы (`Данные`, `Риски`, `Граф`), drawer с причинами, интерактивный граф с цепочкой посредников, экспорт `results.csv`.
+- [x] **Интеграция `frontend/`:** `frontend/package.json`, загрузка CSV, вкладки/таблицы (`Данные`, `Риски`, `Граф`), drawer с причинами, интерактивный граф с цепочкой посредников, экспорт `results.csv`.
 - [ ] **Видео-демо на YouTube (≤ 3 мин, доступ по ссылке):** загрузка CSV, список рисков с объяснениями, граф с цепочкой посредников, представление команды.
 - [ ] **PDF-презентация (≤ 5 стр.):** задача, решение, признаки риска (включая свой признак `CYCLE_RETURN` и пример операции), находки в данных, ограничения/этика, запуск, роли команды.

@@ -1,8 +1,8 @@
 # HANDOFF.md
 
 ## Current State
-- Status: `fraud_engine/` merged into `main` and connected to `backend/` (`fraud_engine_connected: true`, `0..100` risk scale, alert threshold `70`); `contracts/api.json` v0.1.0 untouched.
-- Sample data: official `transactions.csv` in repo root is active first (`transactions.csv` → `contracts/sample_transactions.csv` → `backend/sample_data.py`; `sample_file_present: true`); root `results.csv` generated from it (1000 rows, 24 flagged `>= 70`).
+- Status: Full stack (`backend/` + `fraud_engine/` v2 + `frontend/`) merged into `main` (`fraud_engine_connected: true`, `0..100` risk scale, alert threshold `70`); `contracts/api.json` v0.1.0 untouched.
+- Sample data: official `transactions.csv` in repo root is active first (`transactions.csv` → `contracts/sample_transactions.csv` → `backend/sample_data.py`; `sample_file_present: true`).
 
 ## Log
 - **[Init]** Created `AGENTS.md`, `contracts/api.json`, and folder boundaries (`frontend/`, `fraud_engine/`, `backend/`).
@@ -57,6 +57,22 @@
   - Official `transactions.csv` stats (`73,725` bytes, `2026-11-01 00:25:07`..`2026-11-30 21:55:05`, `0.116s`): **1000** tx, **205** accounts, **800** edges, total volume **`52,570,190.00 KZT`**, `max_risk_score=100`; levels `low=912 (91.2%)`, `medium=64 (6.4%)`, `high=24 (2.4%)` (`flagged >= 70`: **24**).
   - All 9 `fraud_engine` rules hit on official data: `AMOUNT_SPIKE=63`, `BURST_TRANSFERS=49`, `NIGHT_OPERATION=37`, `FAN_IN_RECEIVER=32`, `PASS_THROUGH_TRANSIT=24`, `NEW_ACCOUNT_HIGH_VALUE=24`, `STRUCTURING_THRESHOLD=21`, `PASS_THROUGH_SOURCE=11`, `CYCLE_RETURN=7` (detected 2 real rings: `ACC0071→ACC0144→ACC0066→ACC0071` on `T000367/T000380/T000381` and `ACC0188→ACC0007→ACC0018→ACC0005→ACC0188` on `T000755/T000758/T000762/T000768`), `NORMAL_ACTIVITY=800`.
   - Verified: 100% 1-to-1 match across all 1000 rows between `results.csv`, `POST /api/analyze` (`{"use_sample": true}`), and multipart upload of `transactions.csv`; `python -m pytest backend/tests -v` (**19 passed**), `fraud_engine/tests` (**8 passed**). No changes to `contracts/api.json`, `frontend/`, or `fraud_engine/`. Ready for `frontend/` merge/integration.
+- **[Frontend + Fraud Engine v2]** (`feat/frontend`)
+  - `frontend/`: React + TypeScript + Vite, Tailwind, Framer Motion, react-force-graph-2d, Recharts, TanStack Table + Virtual. Screens: upload, `Обзор`, `Операции`, `Граф`, `Экспорт`, side panel. Run: `npm install && npm run dev` (port 5173, proxies `/api` to 8000) or `npm run dev:mock` without a backend. See `frontend/README.md`.
+  - **Contract proposal:** the frontend is written against `{summary{transactions,accounts,total_amount}, transactions[].level/reasons[].text/is_custom, accounts[].id, graph, chains}`. `frontend/src/api/adapter.ts` accepts both this shape and the current v0.1.0 reply, so `backend/` can move whenever it is ready.
+  - `fraud_engine/`: new codes `RELAY_CHAIN`, `COLLECT_AND_FORWARD`, `NEW_RECIPIENT`, `MODEL_ANOMALY`; scores above 70 are compressed; `analyze()` now returns `{transactions, accounts}` with role-aware account scores, `score_transactions()` still returns a list. Extra account tags: `cycle`, `transit`, `collector`.
+  - Until the backend sends `chains`, the adapter rebuilds them from the text after ": " in `CYCLE_RETURN` / `RELAY_CHAIN` messages, so keep the "A → B → C" format.
+  - Root `results.csv` regenerated: 1000 rows, 73 flagged (was 56). No changes to `backend/` or `contracts/api.json`.
+  - Open: weights are checked only on synthetic data; rerun `python -m backend.results_exporter transactions.csv` when the organizers' file arrives (`contracts/sample_transactions.csv` takes priority for the demo button).
+- **[Full Stack Integration & E2E Check]**
+  - Merged `origin/main` (`78b8b27`, PR #2 `origin/feat/frontend` `f71b9e8`: React/Vite/TS `frontend/` + `fraud_engine/` v2) into local `main`, resolving `HANDOFF.md`, `README.md`, and `results.csv` cleanly without losing history (`transactions.csv` priority kept first).
+  - Regenerated root `results.csv` (`10,254` bytes, UTF-8 without BOM, strictly `transaction_id,risk_score`, 1000 rows `T000001`..`T001000`) from official `transactions.csv` with `fraud_engine` v2.
+  - Official `transactions.csv` v2 stats (`0.373s` live HTTP): **1000** tx, **205** accounts, **800** edges, total volume **`52,570,190.00 KZT`**, `max_risk_score=95`; levels `low=895 (89.5%)`, `medium=60 (6.0%)`, **`high=45 (4.5%)`** (`flagged >= 70`: **45**). Found **2 `CYCLE_RETURN` rings** + **5 `RELAY_CHAIN` mediator chains** (all `" → "` format compatible with `frontend/src/api/adapter.ts`), plus `MODEL_ANOMALY=5`, `FAN_IN_RECEIVER=64`, `AMOUNT_SPIKE=63`, `BURST_TRANSFERS=49`, `NIGHT_OPERATION=37`, `PASS_THROUGH_TRANSIT=24`, `NEW_ACCOUNT_HIGH_VALUE=24`, `RELAY_CHAIN=22`, `STRUCTURING_THRESHOLD=21`, `NEW_RECIPIENT=16`, `PASS_THROUGH_SOURCE=11`, `CYCLE_RETURN=7`, `NORMAL_ACTIVITY=772`. Account tags: `pass_through=165`, `hub=159`, `transit=24`, `cycle=7`, `collector=6`.
+  - Verified: `python -m pytest backend/tests -v` (**19 passed**), `fraud_engine/tests` (**13 passed**), live `uvicorn` (`GET /health` `fraud_engine_connected: true`, `sample_file_present: true`, CORS `*` for `localhost:5173`, multipart + `use_sample: true` identical, `GET /api/results.csv` & root `results.csv` 100% 1-to-1 match), ethics audit (`ETHICS_PROFILE_ONLY_HIGH: []`, no «заблокировать/виновен» in `frontend/src/`, has «Отметить для проверки» & `needsEthicsWarning`).
+  - Remaining blockers/steps before video (≤ 3 min) & PDF (≤ 5 стр.):
+    1. Node.js 22.18+ is NOT installed on this machine — run `cd frontend && npm install && npm test && npm run build` and live UI walkthrough on a machine with Node 22.18+.
+    2. `frontend/src/api/mock/analyze.json` was generated on earlier sample data — optionally refresh via `npm run make-mock` against running backend if recording in `dev:mock`.
+    3. Decide whether to commit official `transactions.csv` or keep it local, then push final `main` (merge commit + v2 `results.csv` + `HANDOFF.md`) to `origin/main`. No changes to `contracts/api.json` or `frontend/`.
 
 ## Active Risks / Assumptions
 - CORS must be enabled on `backend/` for local frontend dev.

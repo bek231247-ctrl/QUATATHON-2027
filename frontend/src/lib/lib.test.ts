@@ -1,0 +1,130 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { ContractError, toContract } from "../api/adapter";
+import { httpError } from "../api/client";
+import mock from "../api/mock/analyze.json";
+import type { Transaction } from "../api/types";
+import { chainLayout, openCase } from "./case";
+import { checkText, COLUMNS } from "./csv";
+import { accountNote, cell, reportRows, resultsCsv } from "./export";
+import { applyFilters, NO_FILTERS } from "./filters";
+import { duration, parseTime, plural } from "./format";
+import { around, chainGraph } from "./network";
+import { needsEthicsWarning } from "./risk";
+
+const reply = toContract(mock);
+const c = openCase("demo", reply);
+const none = new Set<string>();
+const file = new File([], "x.csv");
+const head = COLUMNS.join(",");
+const row = "T1,2026-11-14 03:12:45,A,B,49900,mobile,Актобе,12";
+
+describe("contract", () => {
+  it("passes a contract reply through with every score untouched", () => {
+    expect(reply.transactions.map((t) => t.risk_score)).toEqual(mock.transactions.map((t) => t.risk_score));
+    expect(reply.summary).toEqual(mock.summary);
+    expect(reply.chains).toHaveLength(mock.chains.length);
+  });
+  it("reads the current backend reply", () => {
+    const why = { code: "CYCLE_RETURN", severity: "high", message: "Деньги вернулись по кругу: A → B → A" };
+    const leg = (id: string, time: string, from: string, to: string) => ({
+      tx_id: id, transaction_id: id, timestamp: `2026-11-05T${time}:00Z`, from_account: from, to_account: to, amount: 100,
+      channel: "web", city: "Астана", sender_account_age_days: 5, risk_score: 91, risk_level: "high", reasons: [why],
+    });
+    const out = toContract({
+      summary: { total_transactions: 2, total_accounts: 2, total_amount: 200 },
+      transactions: [leg("1", "02:00", "A", "B"), leg("2", "02:20", "B", "A")],
+      accounts: [{ account_id: "A", risk_score: 91, risk_level: "high", reasons: [why] }], edges: [],
+    });
+    expect(out.transactions[0]).toMatchObject({ sender_account: "A", level: "high", risk_score: 91 });
+    expect(out.transactions[0].reasons[0].is_custom).toBe(true);
+    expect(out.chains).toEqual([{ accounts: ["A", "B", "A"], transaction_ids: ["1", "2"], total_amount: 200 }]);
+    expect(out.graph.edges).toHaveLength(2);
+  });
+  it("refuses a reply without a score instead of showing zero", () => {
+    const { risk_score: _, ...bad } = mock.transactions[0];
+    expect(() => toContract({ ...mock, transactions: [bad] })).toThrow(ContractError);
+  });
+  it("tells a stopped server from a rejected file", () => {
+    expect(httpError(502, null).message).toBe("Сервер анализа не отвечает");
+    expect(httpError(400, { detail: { error: "Missing required CSV columns: city.", missing_columns: ["city"] } }).details).toEqual(["Добавьте: city"]);
+  });
+});
+
+describe("csv check", () => {
+  it("accepts a good file and counts it", () => {
+    const r = checkText(`\ufeff${head}\n${row}\n`, file);
+    expect(r.ok && [r.checked.rows.length, r.checked.accounts, r.checked.total]).toEqual([1, 2, 49900]);
+  });
+  it("accepts the demo file and agrees with the server summary", () => {
+    const r = checkText(readFileSync("../contracts/sample_transactions.csv", "utf8"), file);
+    expect(r.ok && { transactions: r.checked.rows.length, accounts: r.checked.accounts, total_amount: r.checked.total }).toEqual(reply.summary);
+  });
+  it("names missing columns, bad rows and duplicates", () => {
+    const missing = checkText("transaction_id,amount\n1,2", file);
+    expect(!missing.ok && missing.errors[0]).toContain("timestamp");
+    const bad = checkText(`${head}\n${row}\n${row.replace("49900", "abc")}\nT2,нет,A,B,,web,X,-1`, file);
+    expect(!bad.ok && bad.errors).toEqual([
+      expect.stringMatching(/^Строка 3: номер T1 уже есть в строке 2; amount/),
+      expect.stringMatching(/^Строка 4: не заполнено: amount; timestamp.*sender_account_age_days/),
+    ]);
+    const semi = checkText(head.replaceAll(",", ";"), file);
+    expect(!semi.ok && semi.title).toContain("точкой с запятой");
+  });
+});
+
+describe("screens' data", () => {
+  it("filters by every field, including hours over midnight", () => {
+    const f = (p: object) => applyFilters(reply.transactions, { ...NO_FILTERS, ...p }, none);
+    expect(f({})).toHaveLength(1000);
+    expect(f({ level: "high" })).toHaveLength(c.suspicious.length);
+    expect(f({ channel: "atm" }).every((t) => t.channel === "atm")).toBe(true);
+    expect(f({ min: "100000", max: "200000" }).every((t) => t.amount >= 1e5 && t.amount <= 2e5)).toBe(true);
+    expect(f({ from: "2026-11-05", to: "2026-11-05" }).every((t) => t.timestamp.startsWith("2026-11-05"))).toBe(true);
+    const hours = new Set(f({ hourFrom: 22, hourTo: 3 }).map((t) => new Date(parseTime(t.timestamp)).getUTCHours()));
+    expect([...hours].every((h) => h >= 22 || h <= 3)).toBe(true);
+    expect(f({ custom: true }).length).toBeGreaterThan(0);
+  });
+  it("limits the graph by steps", () => {
+    const one = around(c, "ACC0104", 1, false);
+    const two = around(c, "ACC0104", 2, false);
+    expect(two.nodes.length).toBeGreaterThan(one.nodes.length);
+    for (const l of one.links) expect(one.nodes.some((n) => n.id === l.from) && one.nodes.some((n) => n.id === l.to)).toBe(true);
+  });
+  it("recognises chain kinds and places every account", () => {
+    expect(new Set(c.chains.map((x) => x.kind))).toEqual(new Set(["ring", "relay", "collect"]));
+    for (const chain of c.chains) {
+      expect(chainLayout(chain).size).toBe(chain.stops.length);
+      expect(chainGraph(c, chain).links.map((l) => l.step)).toEqual(chain.legs.map((_, i) => i));
+    }
+  });
+});
+
+describe("export", () => {
+  it("writes every row with the shown score, matching the repository file", () => {
+    expect(resultsCsv(reply.transactions)).toBe(readFileSync("../results.csv", "utf8").replaceAll("\r", ""));
+  });
+  it("reports suspicious plus marked operations and defuses formulas", () => {
+    const calm = reply.transactions.find((t) => t.level === "low")!;
+    expect(reportRows(c, new Set([`tx:${calm.transaction_id}`]))).toHaveLength(c.suspicious.length + 1);
+    expect(cell("=1+1")).toBe("'=1+1");
+    expect(cell(-5)).toBe("-5");
+  });
+  it("labels the note as a draft", () => expect(accountNote(c, "ACC0104")).toMatch(/^Черновик/));
+});
+
+describe("ethics", () => {
+  const item = (level: Transaction["level"], ...texts: string[]) => ({ level, reasons: texts.map((text) => ({ text, is_custom: false })) });
+  it("warns only when profile facts are the whole explanation", () => {
+    expect(needsEthicsWarning(item("high", "Необычный город операции", "Возраст счёта 3 дня"))).toBe(true);
+    expect(needsEthicsWarning(item("high", "Необычный город операции", "Сумма в 8 раз выше обычной"))).toBe(false);
+    expect(needsEthicsWarning(item("low", "Необычный город операции"))).toBe(false);
+    expect(reply.transactions.some(needsEthicsWarning)).toBe(false);
+  });
+});
+
+it("formats Russian counts and times", () => {
+  expect([1, 3, 5, 11, 21].map((n) => plural(n, "счёт", "счёта", "счетов")).join()).toBe("счёт,счёта,счетов,счетов,счёт");
+  expect(duration(65 * 60_000)).toBe("1\u00a0ч 5\u00a0мин");
+  expect(parseTime("2026-11-14 03:12:45")).toBe(Date.UTC(2026, 10, 14, 3, 12, 45));
+});
