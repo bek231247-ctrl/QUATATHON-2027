@@ -1,0 +1,67 @@
+{
+  "version": "0.1.0",
+  "csv_input": {
+    "required_columns": [
+      "tx_id",
+      "timestamp",
+      "from_account",
+      "to_account",
+      "amount",
+      "currency"
+    ],
+    "optional_columns": ["channel", "mcc", "description"]
+  },
+  "endpoints": {
+    "POST /api/analyze": {
+      "request": "multipart/form-data with field `file` (CSV) or JSON `{ \"use_sample\": true }`",
+      "response": {
+        "job_id": "string",
+        "summary": {
+          "total_transactions": 0,
+          "flagged_transactions": 0,
+          "total_accounts": 0,
+          "max_risk_score": 0.0
+        },
+        "transactions": [
+          {
+            "tx_id": "tx_001",
+            "timestamp": "2026-12-27T10:15:00Z",
+            "from_account": "ACC_101",
+            "to_account": "ACC_202",
+            "amount": 9500.0,
+            "currency": "KZT",
+            "risk_score": 0.87,
+            "risk_level": "high",
+            "reasons": [
+              {
+                "code": "STRUCTURING_THRESHOLD",
+                "severity": "high",
+                "message": "Сумма чуть ниже порога проверки при серии переводов за 1 час"
+              }
+            ]
+          }
+        ],
+        "accounts": [
+          {
+            "account_id": "ACC_202",
+            "risk_score": 0.82,
+            "in_count": 5,
+            "out_count": 4,
+            "total_volume": 45000.0,
+            "tags": ["pass_through", "hub"]
+          }
+        ],
+        "edges": [
+          {
+            "source": "ACC_101",
+            "target": "ACC_202",
+            "tx_count": 3,
+            "total_amount": 28500.0,
+            "risk_score": 0.85,
+            "is_suspicious": true
+          }
+        ]
+      }
+    }
+  }
+}

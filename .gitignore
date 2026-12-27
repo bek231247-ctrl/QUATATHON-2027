@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+.env.*
+*.db
+*.sqlite3
+
+# Node / Frontend
+node_modules/
+dist/
+build/
+.next/
+.vite/
+*.local
+
+# Editors & OS
+.DS_Store
+.idea/
+*.swp
+
+# Optional large test dumps (keep contracts/sample_transactions.csv)
+data/uploads/*
+!data/uploads/.gitkeep
