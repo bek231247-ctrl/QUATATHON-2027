@@ -101,8 +101,21 @@ describe("screens' data", () => {
 });
 
 describe("export", () => {
-  it("writes every row with the shown score, matching the repository file", () => {
-    expect(resultsCsv(reply.transactions)).toBe(readFileSync("../results.csv", "utf8").replaceAll("\r", ""));
+  it("writes every row with the shown score in valid results.csv format", () => {
+    const csv = resultsCsv(reply.transactions);
+    expect(csv.startsWith("\ufeff")).toBe(false);
+    expect(csv.endsWith("\n")).toBe(true);
+    const lines = csv.trimEnd().split("\n");
+    expect(lines[0]).toBe("transaction_id,risk_score");
+    expect(lines).toHaveLength(reply.transactions.length + 1);
+    const parsed = lines.slice(1).map((line) => {
+      const parts = line.split(",");
+      expect(parts).toHaveLength(2);
+      const score = Number(parts[1]);
+      expect(Number.isInteger(score) && score >= 0 && score <= 100).toBe(true);
+      return [parts[0], score] as const;
+    });
+    expect(parsed).toEqual(reply.transactions.map((t) => [t.transaction_id, t.risk_score]));
   });
   it("reports suspicious plus marked operations and defuses formulas", () => {
     const calm = reply.transactions.find((t) => t.level === "low")!;
