@@ -660,3 +660,213 @@ def test_assistant_llm_error_falls_back_cleanly(monkeypatch) -> None:
     exp = exp_resp.json()
     assert exp["is_draft"] is True
     assert exp["source"] == "deterministic_fallback"
+
+
+def test_analyze_diagnostics_and_job_analytics() -> None:
+    csv_content = (
+        "\ufefftransaction_id,timestamp,sender_account,receiver_account,amount,channel,city,sender_account_age_days\n"
+        "T1,2026-11-14 03:12:45,A1,A2,49900,mobile,Актобе,10\n"
+        "T1,2026-11-14 03:20:00,A1,A2,49800,mobile,Актобе,10\n"
+        "T2,2026-11-14 14:00:00,A2,A3,5000,card,Алматы,200\n"
+    ).encode("utf-8")
+
+    resp = client.post(
+        "/api/analyze",
+        files={"file": ("diag.csv", csv_content, "text/csv")},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    diag = data["diagnostics"]
+    assert diag["detected_schema"] == "case"
+    assert diag["had_utf8_bom"] is True
+    assert diag["total_rows_read"] == 3
+    assert diag["duplicate_tx_count"] == 1
+    assert diag["duplicate_tx_ids"] == ["T1"]
+    assert diag["normalized_timestamps_count"] == 3
+    assert diag["default_currency_applied_count"] == 3
+    assert diag["profile_only_high_risk_count"] == 0
+
+    ar = client.get(f"/api/jobs/{data['job_id']}/analytics")
+    assert ar.status_code == 200
+    analytics = ar.json()
+    assert analytics["job_id"] == data["job_id"]
+    assert "город" in analytics["ethics_note"].lower() and "канал" in analytics["ethics_note"].lower()
+    assert len(analytics["by_hour"]) == 24
+    assert any(h["hour"] == 3 and h["is_night"] is True and h["tx_count"] == 2 for h in analytics["by_hour"])
+    assert analytics["by_day"][0]["date"] == "2026-11-14"
+    assert {c["key"] for c in analytics["by_channel"]} == {"mobile", "card"}
+    assert {c["key"] for c in analytics["by_city"]} == {"Актобе", "Алматы"}
+    assert isinstance(analytics["by_rule"], list)
+    assert isinstance(analytics["by_account_tag"], list)
+    assert "items" in analytics["communities"]
+
+
+def test_jobs_list_and_compare_runs(monkeypatch) -> None:
+    csv_a = (
+        "transaction_id,timestamp,sender_account,receiver_account,amount,channel,city,sender_account_age_days\n"
+        "T1,2026-11-14 10:00:00,A1,A2,5000,card,Алматы,200\n"
+        "T2,2026-11-14 11:00:00,A2,A3,7000,web,Астана,300\n"
+    ).encode("utf-8")
+
+    # Base run: low scores
+    def engine_base(rows):
+        return [
+            {**r, "risk_score": 15 if idx == 0 else 20, "risk_level": "low", "reasons": [{"code": "NORMAL_ACTIVITY", "severity": "low", "message": "ok"}]}
+            for idx, r in enumerate(rows)
+        ]
+
+    # Target run: T1 jumps to high (82), T2 shifts slightly (25)
+    def engine_target(rows):
+        return [
+            {**r, "risk_score": 82 if idx == 0 else 25, "risk_level": "high" if idx == 0 else "low", "reasons": [{"code": "CYCLE_RETURN", "severity": "high", "message": "ring"}] if idx == 0 else [{"code": "NORMAL_ACTIVITY", "severity": "low", "message": "ok"}]}
+            for idx, r in enumerate(rows)
+        ]
+
+    monkeypatch.setattr(engine_adapter, "_get_engine_callable", lambda: engine_base)
+    r_base = client.post("/api/analyze", files={"file": ("a.csv", csv_a, "text/csv")})
+    assert r_base.status_code == 200
+    base_id = r_base.json()["job_id"]
+
+    # Slightly different input file so job_id differs deterministically
+    csv_b = (
+        "transaction_id,timestamp,sender_account,receiver_account,amount,channel,city,sender_account_age_days\n"
+        "T1,2026-11-14 10:00:00,A1,A2,5000,card,Алматы,200\n"
+        "T2,2026-11-14 11:00:00,A2,A3,7000,web,Астана,300\n"
+        "T3,2026-11-14 12:00:00,A3,A1,6000,mobile,Актобе,150\n"
+    ).encode("utf-8")
+
+    monkeypatch.setattr(engine_adapter, "_get_engine_callable", lambda: engine_target)
+    r_target = client.post("/api/analyze", files={"file": ("b.csv", csv_b, "text/csv")})
+    assert r_target.status_code == 200
+    target_id = r_target.json()["job_id"]
+
+    jobs_resp = client.get("/api/jobs")
+    assert jobs_resp.status_code == 200
+    job_ids = {j["job_id"] for j in jobs_resp.json()}
+    assert {base_id, target_id}.issubset(job_ids)
+
+    cmp_resp = client.get(
+        "/api/jobs/compare",
+        params={"base_job_id": base_id, "target_job_id": target_id},
+    )
+    assert cmp_resp.status_code == 200
+    cmp_body = cmp_resp.json()
+    assert cmp_body["base"]["job_id"] == base_id
+    assert cmp_body["target"]["job_id"] == target_id
+    assert cmp_body["total_transactions_delta"] == 1
+    assert cmp_body["flagged_delta"] == 1
+    assert cmp_body["common_transactions"] == 2
+    assert cmp_body["only_in_target_count"] == 1
+    assert cmp_body["newly_flagged_ids"] == ["T1"]
+    assert cmp_body["no_longer_flagged_ids"] == []
+    assert cmp_body["changed_scores_count"] == 2
+    assert cmp_body["score_diffs"][0]["transaction_id"] == "T1"
+    assert cmp_body["score_diffs"][0]["delta"] == 67
+
+    missing_cmp = client.get(
+        "/api/jobs/compare",
+        params={"base_job_id": "job_missing", "target_job_id": target_id},
+    )
+    assert missing_cmp.status_code == 404
+
+
+def test_demo_roles_and_audit_log(tmp_path: Path, monkeypatch) -> None:
+    from backend.audit import AuditStore
+
+    monkeypatch.setattr(main_module, "AUDIT_STORE", AuditStore(storage_path=None))
+    monkeypatch.setattr(main_module, "RESULTS_OUTPUT_PATH", tmp_path / "results.csv")
+
+    # Read-only analyze works for auditor
+    r_ro = client.post(
+        "/api/analyze",
+        json={"use_sample": True},
+        headers={"X-Demo-Role": "auditor"},
+    )
+    assert r_ro.status_code == 200
+    job_id = r_ro.json()["job_id"]
+
+    # Mutating actions blocked (403) for auditor
+    assert client.post("/api/analyze?save_results=true", json={"use_sample": True}, headers={"X-Demo-Role": "auditor"}).status_code == 403
+    assert client.post("/api/results/save", json={"job_id": job_id}, headers={"X-Demo-Role": "auditor"}).status_code == 403
+    assert client.post("/api/audit", json={"action": "mark_review", "subject_type": "account", "subject_id": "ACC0188"}, headers={"X-Demo-Role": "auditor"}).status_code == 403
+
+    # Invalid role returns 400
+    assert client.get("/api/audit", headers={"X-Demo-Role": "superadmin"}).status_code == 400
+
+    # Analyst/lead can record audit events
+    ev1 = client.post(
+        "/api/audit",
+        json={"action": "mark_review", "subject_type": "account", "subject_id": "ACC0188", "job_id": job_id, "status": "in_review", "details": "Check ring"},
+        headers={"X-Demo-Role": "analyst"},
+    )
+    assert ev1.status_code == 201
+    assert ev1.json()["role"] == "analyst"
+    assert ev1.json()["is_draft_log"] is True
+
+    # Lead saves results.csv (also writes an audit event)
+    sv = client.post(
+        "/api/results/save",
+        json={"job_id": job_id},
+        headers={"X-Demo-Role": "lead"},
+    )
+    assert sv.status_code == 200
+
+    # Auditor can read audit log
+    log_resp = client.get("/api/audit", headers={"X-Demo-Role": "auditor"})
+    assert log_resp.status_code == 200
+    log_body = log_resp.json()
+    assert log_body["is_draft_log"] is True
+    assert log_body["active_role"] == "auditor"
+    assert log_body["total"] == 2
+    assert "чернов" in log_body["disclaimer"].lower()
+
+
+def test_assistant_transparency_fields_fallback_and_llm(monkeypatch) -> None:
+    import io as _io
+    import json as _json
+    import urllib.request
+
+    analyze_resp = client.post("/api/analyze", json={"use_sample": True})
+    assert analyze_resp.status_code == 200
+    data = analyze_resp.json()
+    acc_id = data["accounts"][0]["account_id"]
+
+    # Fallback mode
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    fb = client.post(
+        "/api/assistant/explain-account",
+        json={"account_id": acc_id, "job_id": data["job_id"]},
+    ).json()
+    assert fb["mode"] == "deterministic_fallback"
+    assert fb["source"] == "deterministic_fallback"
+    assert fb["features_anonymized"] is True
+    assert "обезличен" in fb["anonymization_note"].lower()
+
+    # Mocked clean LLM mode
+    monkeypatch.setenv("LLM_API_KEY", "fake-key")
+
+    class _FakeResp(_io.BytesIO):
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            self.close()
+
+    def fake_urlopen(_req, timeout=12):
+        payload = {
+            "choices": [
+                {"message": {"content": "Черновик анализа: рекомендуется сверить ключевые переводы и соседние счета."}}
+            ]
+        }
+        return _FakeResp(_json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    llm = client.post(
+        "/api/assistant/explain-account",
+        json={"account_id": acc_id, "job_id": data["job_id"]},
+    ).json()
+    assert llm["mode"] == "llm"
+    assert llm["source"] == "llm"
+    assert llm["features_anonymized"] is True
+    assert llm["is_draft"] is True
+    assert "обезличен" in llm["anonymization_note"].lower()
