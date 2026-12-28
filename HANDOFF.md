@@ -91,6 +91,13 @@
   - **Assistant transparency:** added `mode` (`llm` | `deterministic_fallback`), `features_anonymized: true`, and `anonymization_note` to `POST /api/assistant/explain-account`.
   - **Integrity:** `contracts/api.json`, `fraud_engine/`, `frontend/` source code, and root `results.csv` (1000 rows, **45 flagged `>= 70`**, UTF-8 without BOM) untouched. Verified: `python -m pytest backend/tests -v` (**27 passed**), `fraud_engine/tests` (**13 passed**). Merged into `main` (`--no-ff`), excluding unrelated `frontend/package-lock.json`.
 
+- **[Fraud Engine v2.1]** (`feat/fraud-engine`)
+  - Transit/relay window 1 h -> 6 h, mule fee up to 20%, new code `NEW_ACCOUNT_TRANSIT` (new account forwards a large sum). Rent paid hours after a salary is damped. Unseen synthetic sets: recall 0.69 -> 0.94, precision 0.92 unchanged.
+  - Contract: unchanged; `RELAY_CHAIN` / `CYCLE_RETURN` texts keep ": A → B → C". `contracts/sample_transactions.csv`: 73 -> 82 flagged (3 slow rings).
+  - Verified: `fraud_engine/tests` (16 passed). `backend/tests` NOT run (no FastAPI on this machine).
+  - **BLOCKER before merging to `main`:** root `results.csv` was made by the previous engine. Regenerate: `python -m backend.results_exporter transactions.csv --output results.csv`, then `npm run make-mock`.
+  - **Bug for `frontend/`:** «Взять демо-набор» (`UploadScreen.tsx`, `takeDemo`) always loads `contracts/sample_transactions.csv`, so the demo never matches root `results.csv`. It should load the official file, which must be in the repo or linked.
+
 ## Active Risks / Assumptions
 - CORS must be enabled on `backend/` for local frontend dev.
 - `fraud_engine/` is now wired into `main`; `backend/engine_adapter.py` retains a deterministic explainable fallback only if engine execution fails or returns invalid data.

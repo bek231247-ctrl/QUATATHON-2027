@@ -94,6 +94,35 @@ def generate(seed: int, background: int = 850) -> tuple[list[dict[str, Any]], di
         victim = rng.choice(people)
         add(day(0, 5), victim, drop(), typical[victim] * rng.uniform(9, 20), "takeover")
 
+    # Harder cases: mules who wait, mules who keep a fee, fresh accounts used once.
+    for label, gap, keep in (("slow_relay", (61, 330), (0.95, 0.995)), ("fee_relay", (5, 50), (0.81, 0.90))):
+        for _ in range(3):
+            chain = [drop() for _ in range(rng.randrange(4, 6))]
+            t, x = day(0, 24), rng.uniform(1e5, 7e5)
+            for a, b in zip(chain, chain[1:]):
+                add(t, a, b, x, label)
+                t += timedelta(minutes=rng.randrange(*gap))
+                x *= rng.uniform(*keep)
+    for _ in range(4):
+        mule, t, x = drop(), day(7, 18), rng.uniform(2e5, 9e5)
+        ages[mule] = rng.randrange(1, 20)
+        add(t, drop(), mule, x, "fresh_mule")
+        add(t + timedelta(minutes=rng.randrange(20, 300)), mule, drop(), x * rng.uniform(0.92, 0.98), "fresh_mule")
+    # Their innocent lookalikes.
+    for _ in range(5):  # rent paid hours after the salary
+        p, t = rng.choice(people), day(9, 16)
+        add(t, "EMPLOYER", p, 260_000)
+        add(t + timedelta(minutes=rng.randrange(61, 350)), p, "LANDLORD", rng.uniform(215_000, 250_000))
+    for _ in range(6):  # a friend pays back, the money is spent the same day
+        p, t, x = rng.choice(people), day(9, 18), rng.uniform(15_000, 60_000)
+        add(t, rng.choice([q for q in people if q != p]), p, x)
+        add(t + timedelta(minutes=rng.randrange(20, 340)), p, rng.choice(shops), x * rng.uniform(0.80, 1.0))
+    for n in range(4):  # new customers with a first salary
+        p, t = f"N{n}", day(9, 16)
+        ages[p] = rng.randrange(3, 30)
+        add(t, "EMPLOYER", p, 240_000)
+        add(t + timedelta(minutes=rng.randrange(20, 340)), p, rng.choice(shops + ["LANDLORD"]), rng.uniform(40_000, 220_000))
+
     raw.sort(key=lambda r: r[0])
     rows, labels = [], {}
     for n, (when, src, dst, amount, age, label) in enumerate(raw):

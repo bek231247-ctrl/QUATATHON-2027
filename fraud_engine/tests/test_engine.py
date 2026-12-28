@@ -90,6 +90,29 @@ class EngineTest(unittest.TestCase):
         for row in rent:
             self.assertLess(row["risk_score"], ALERT_THRESHOLD)
 
+    def test_slow_chain_and_fee_taking_chain_alert(self):
+        slow = [tx(1, "08:00:00", "A", "B", 300000), tx(2, "11:00:00", "B", "C", 297000), tx(3, "14:00:00", "C", "D", 294000)]
+        fee = [tx(1, "10:00:00", "A", "B", 300000), tx(2, "10:30:00", "B", "C", 255000), tx(3, "11:00:00", "C", "D", 217000)]
+        for rows in (slow, fee):
+            for row in score_transactions(rows):
+                self.assertIn("RELAY_CHAIN", codes(row))
+                self.assertGreaterEqual(row["risk_score"], ALERT_THRESHOLD)
+
+    def test_new_account_forwarding_a_large_sum_alerts(self):
+        out = score_transactions([
+            tx(1, "10:00:00", "A", "NEW", 900000), tx(2, "13:00:00", "NEW", "Z", 880000, age=3),
+        ])
+        self.assertIn("NEW_ACCOUNT_TRANSIT", codes(out[1]))
+        self.assertGreaterEqual(out[1]["risk_score"], ALERT_THRESHOLD)
+
+    def test_rent_hours_after_salary_does_not_alert(self):
+        usual = [tx(n, f"0{n + 6}:00:00", "A", f"S{n}", 9000) for n in range(3)]
+        out = score_transactions(usual + [
+            tx(8, "10:00:00", "EMPLOYER", "A", 260000), tx(9, "14:00:00", "A", "LANDLORD", 240000),
+        ])
+        self.assertIn("AMOUNT_SPIKE", codes(out[-1]))
+        self.assertLess(out[-1]["risk_score"], ALERT_THRESHOLD)
+
     def test_city_and_channel_never_change_scores(self):
         rows = [tx(n, f"0{n % 6}:00:00", f"A{n % 5}", f"B{n % 7}", 1000 * n + 500) for n in range(40)]
         moved = [{**row, "city": "Актобе", "channel": "atm"} for row in rows]

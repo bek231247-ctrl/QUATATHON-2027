@@ -24,9 +24,12 @@ CYCLE_POINTS = 45
 COLLECT_POINTS = 45
 CHAIN_POINTS = 40
 TRANSIT_POINTS = 40
+TRANSIT_SLOW_POINTS = 30  # forwarded within hours, not within the hour
 TRANSIT_SOURCE_POINTS = 30
+TRANSIT_SOURCE_SLOW_POINTS = 20
 SPIKE_HIGH_POINTS = 40
 SPIKE_POINTS = 30
+SPIKE_EXPLAINED_POINTS = 15  # the money had just arrived, e.g. rent paid out of a salary
 THRESHOLD_POINTS = 20  # one price like 49 900 is weak evidence; repeats are not
 THRESHOLD_REPEAT_POINTS = 40
 BURST_POINTS = 35
@@ -34,6 +37,7 @@ FAN_IN_POINTS = 30
 NIGHT_POINTS = 15
 NEW_RECIPIENT_POINTS = 15  # only on top of a sharp amount spike
 NEW_ACCOUNT_POINTS = 15
+NEW_ACCOUNT_TRANSIT_POINTS = 40  # replaces the line above when the account also forwards money
 MODEL_MAX_POINTS = 12  # the model orders the queue; rules alone decide an alert
 MODEL_REASON_POINTS = 9
 
@@ -48,7 +52,9 @@ CYCLE_WINDOW = timedelta(hours=48)
 CYCLE_TOLERANCE = 0.30
 CYCLE_SEARCH_LIMIT = 2000  # keeps dense graphs fast
 
-TRANSIT_WINDOW = timedelta(hours=1)
+TRANSIT_FAST = timedelta(hours=1)
+TRANSIT_WINDOW = timedelta(hours=6)
+FORWARD_MIN, FORWARD_MAX = 0.80, 1.05  # a mule may keep a fee of up to 20%
 CHAIN_MIN_LEGS = 3
 CHAIN_MAX_LEGS = 12
 BURST_WINDOW = timedelta(minutes=10)
@@ -73,6 +79,19 @@ def _parse(timestamp: str) -> datetime:
 
 def _money(value: float) -> str:
     return f"{value:,.0f}".replace(",", "\u00a0")  # non-breaking, so sums never wrap
+
+
+def _gap(delta: timedelta) -> str:
+    minutes = round(delta.total_seconds() / 60)
+    if minutes < 1:
+        return "несколько секунд"
+    hours, rest = divmod(minutes, 60)
+    return " ".join(([f"{hours} ч"] if hours else []) + ([f"{rest} мин"] if rest else []))
+
+
+def _forwards(received: float, sent: float) -> bool:
+    """True when ``sent`` is (almost) the whole of ``received``."""
+    return received > 0 and FORWARD_MIN * received <= sent <= FORWARD_MAX * received
 
 
 def _level(score: int) -> str:
@@ -161,7 +180,7 @@ def _find_cycles(
 def _find_chains(
     rows: list[dict[str, Any]], times: list[datetime], outgoing: _Index
 ) -> dict[int, list[str]]:
-    """Intermediary chains: A -> B -> C -> D, each account forwarding within an hour.
+    """Intermediary chains: A -> B -> C -> D, each account forwarding within hours.
 
     Salary in and rent out is two legs, so three are required.
     """
@@ -170,15 +189,17 @@ def _find_chains(
     before: dict[int, int] = {}
     for i in order:
         amount, receiver = rows[i]["amount"], rows[i]["to_account"]
-        for j in outgoing.between(receiver, times[i], times[i] + TRANSIT_WINDOW):
-            if (
-                j != i
-                and j not in before
-                and rows[j]["to_account"] not in (rows[i]["from_account"], receiver)
-                and 0.90 * amount <= rows[j]["amount"] <= 1.05 * amount
-            ):
-                onward[i], before[j] = j, i
-                break
+        options = [
+            j
+            for j in outgoing.between(receiver, times[i], times[i] + TRANSIT_WINDOW)
+            if j != i
+            and j not in before
+            and rows[j]["to_account"] not in (rows[i]["from_account"], receiver)
+            and _forwards(amount, rows[j]["amount"])
+        ]
+        if options:  # the closest amount is the likeliest continuation, then the earliest
+            j = min(options, key=lambda j: (abs(rows[j]["amount"] - amount), times[j], j))
+            onward[i], before[j] = j, i
     found: dict[int, list[str]] = {}
     for i in order:
         if i in before or i not in onward:
@@ -286,7 +307,7 @@ def score_transactions(transactions: list[dict[str, Any]]) -> list[dict[str, Any
             signals.append((
                 CHAIN_POINTS,
                 "RELAY_CHAIN",
-                "Цепочка посредников, каждый переслал деньги в течение часа: "
+                "Цепочка посредников, каждый быстро переслал деньги дальше: "
                 + " → ".join(chains[i]),
             ))
 
@@ -312,28 +333,33 @@ def score_transactions(transactions: list[dict[str, Any]]) -> list[dict[str, Any
             for j in incoming.between(sender, now - TRANSIT_WINDOW, now)
             if j != i and rows[j]["from_account"] != sender
         ]
-        total_in = sum(rows[j]["amount"] for j in received)
-        if amount > 0 and (
-            any(0.90 * rows[j]["amount"] <= amount <= 1.05 * rows[j]["amount"] for j in received)
-            or (total_in > 0 and 0.80 * total_in <= amount <= 1.05 * total_in)
-        ):
+        waits = [now - times[j] for j in received if _forwards(rows[j]["amount"], amount)]
+        # Several payments forwarded as one: the wait is counted from the last of them.
+        for window in (TRANSIT_FAST, TRANSIT_WINDOW):
+            pooled = [j for j in received if now - times[j] <= window]
+            if _forwards(sum(rows[j]["amount"] for j in pooled), amount):
+                waits.append(now - max(times[j] for j in pooled))
+        if waits:
+            wait = min(waits)
             signals.append((
-                TRANSIT_POINTS,
+                TRANSIT_POINTS if wait <= TRANSIT_FAST else TRANSIT_SLOW_POINTS,
                 "PASS_THROUGH_TRANSIT",
-                "Транзит: счёт получил деньги и менее чем за час отправил их дальше",
+                f"Транзит: счёт получил деньги и отправил их дальше через {_gap(wait)}",
             ))
         else:
             # The incoming leg: this receiver moves (almost) the same amount onward.
-            if any(
-                j != i
-                and rows[j]["to_account"] != receiver
-                and 0.90 * amount <= rows[j]["amount"] <= 1.05 * amount
+            onward = [
+                times[j] - now
                 for j in outgoing.between(receiver, now, now + TRANSIT_WINDOW)
-            ):
+                if j != i and rows[j]["to_account"] != receiver and _forwards(amount, rows[j]["amount"])
+            ]
+            if onward:
+                wait = min(onward)
+                quick = wait <= TRANSIT_FAST or i in chains
                 signals.append((
-                    TRANSIT_SOURCE_POINTS,
+                    TRANSIT_SOURCE_POINTS if quick else TRANSIT_SOURCE_SLOW_POINTS,
                     "PASS_THROUGH_SOURCE",
-                    "Получатель в течение часа переслал почти всю эту сумму дальше",
+                    f"Получатель переслал почти всю эту сумму дальше через {_gap(wait)}",
                 ))
 
         history = [rows[j]["amount"] for j in outgoing.all(sender) if j != i]
@@ -341,8 +367,10 @@ def score_transactions(transactions: list[dict[str, Any]]) -> list[dict[str, Any
             usual = statistics.median(history)
             if usual > 0 and amount >= 3 * usual:
                 ratio = amount / usual
+                explained = bool(waits) and min(waits) > TRANSIT_FAST
                 signals.append((
-                    SPIKE_HIGH_POINTS if ratio >= 5 else SPIKE_POINTS,
+                    SPIKE_EXPLAINED_POINTS if explained
+                    else SPIKE_HIGH_POINTS if ratio >= 5 else SPIKE_POINTS,
                     "AMOUNT_SPIKE",
                     f"Сумма в {_times(ratio)} выше обычной для этого счёта",
                 ))
@@ -350,6 +378,7 @@ def score_transactions(transactions: list[dict[str, Any]]) -> list[dict[str, Any
                 earlier = [j for j in outgoing.all(sender) if times[j] < now]
                 if (
                     ratio >= 5
+                    and not explained
                     and len(earlier) >= SPIKE_MIN_HISTORY
                     and all(rows[j]["to_account"] != receiver for j in earlier)
                 ):
@@ -416,11 +445,18 @@ def score_transactions(transactions: list[dict[str, Any]]) -> list[dict[str, Any
         # Account age only adds weight to a large amount; city and channel are never scored.
         age = row.get("sender_account_age_days")
         if age is not None and age <= NEW_ACCOUNT_DAYS and amount >= NEW_ACCOUNT_AMOUNT:
-            signals.append((
-                NEW_ACCOUNT_POINTS,
-                "NEW_ACCOUNT_HIGH_VALUE",
-                f"Крупный перевод с нового счёта (возраст в днях: {age})",
-            ))
+            if waits:
+                signals.append((
+                    NEW_ACCOUNT_TRANSIT_POINTS,
+                    "NEW_ACCOUNT_TRANSIT",
+                    f"Новый счёт (возраст в днях: {age}) сразу отправил дальше крупную сумму",
+                ))
+            else:
+                signals.append((
+                    NEW_ACCOUNT_POINTS,
+                    "NEW_ACCOUNT_HIGH_VALUE",
+                    f"Крупный перевод с нового счёта (возраст в днях: {age})",
+                ))
 
         rule_points = sum(points for points, _, _ in signals)
         score = _squash(rule_points + model[i])
@@ -468,6 +504,7 @@ RECEIVER_WORDING = {
     "BURST_TRANSFERS": "Получил серию переводов за 10 минут",
     "NIGHT_OPERATION": "Получил перевод ночью",
     "NEW_ACCOUNT_HIGH_VALUE": "Получил крупную сумму с нового счёта",
+    "NEW_ACCOUNT_TRANSIT": "Получил деньги, которые новый счёт сразу переслал",
 }
 RECEIVER_SHARE = 0.6
 REPEAT_BONUS = 3
