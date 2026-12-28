@@ -8,8 +8,8 @@ import type { Account, AnalyzeResponse, Chain, Community, Reason, RiskLevel, Tra
  * Nothing here calculates a score. A reply without scores is an error, never a zero.
  */
 
-/** The team's own risk feature: money returning to its sender through a ring of accounts. */
-const CUSTOM_CODES = new Set(["CYCLE_RETURN"]);
+/** The team's own risk features: money returning in a ring, and a sum split up and gathered again. */
+const CUSTOM_CODES = new Set(["CYCLE_RETURN", "SPLIT_AND_MERGE"]);
 const DAY = 86_400_000;
 
 type Json = Record<string, unknown>;
@@ -103,12 +103,35 @@ export function chainsFromReasons(transactions: Transaction[]): Chain[] {
   for (const out of sorted) {
     if (!out.reasons.some((r) => r.code === "COLLECT_AND_FORWARD")) continue;
     const hub = out.sender_account;
-    const inflow = sorted.filter(
-      (t) => t !== out && t.receiver_account === hub && at(t) <= at(out) && at(out) - at(t) <= DAY,
+    const before = sorted.filter(
+      (t) => t !== out && t.receiver_account === hub && at(t) <= at(out) && at(out) - at(t) <= 2 * DAY,
     );
+    // The engine names the paying-in transfers itself; older replies only had a one-day window.
+    const named = before.filter((t) => t.reasons.some((r) => r.code === "COLLECT_SOURCE"));
+    const inflow = named.length ? named : before.filter((t) => at(out) - at(t) <= DAY);
     if (!inflow.length) continue;
     const payers = [...new Set(inflow.map((t) => t.sender_account))].filter((a) => a !== out.receiver_account);
     push([...payers, hub, out.receiver_account], [...inflow, out]);
+  }
+
+  // Split and merge: every leg carries the same sentence, naming the hub first and the gatherer last.
+  const splits = new Map<string, Transaction[]>();
+  for (const t of sorted) {
+    const why = t.reasons.find((r) => r.code === "SPLIT_AND_MERGE")?.text;
+    if (!why) continue;
+    const hub = why.split(" ")[0];
+    const legs = splits.get(why);
+    if (t.receiver_account === hub && legs?.some((l) => l.sender_account === hub)) {
+      splits.set(`${why}#${t.transaction_id}`, legs);
+      splits.set(why, [t]);
+    } else splits.set(why, [...(legs ?? []), t]);
+  }
+  for (const [why, legs] of splits) {
+    const hub = why.split(" ")[0];
+    const middles = legs.filter((l) => l.sender_account === hub).map((l) => l.receiver_account);
+    const sources = legs.filter((l) => l.receiver_account === hub).map((l) => l.sender_account);
+    const ends = legs.filter((l) => middles.includes(l.sender_account)).map((l) => l.receiver_account);
+    if (middles.length > 1 && ends.length > 1) push([...new Set([...sources, hub, ...middles, ...ends])], legs);
   }
   return chains;
 }

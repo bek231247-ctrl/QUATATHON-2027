@@ -14,7 +14,7 @@ export function ExportScreen() {
   return (
     <div className="mx-auto max-w-[1300px] px-6 pb-14 pt-8">
       <h1 className="text-[clamp(3rem,5vw,4.6rem)]">Заберите результаты</h1>
-      <div className="mt-8 grid items-start gap-7 lg:grid-cols-[2fr_3fr]">
+      <div className="mt-8 grid grid-cols-[minmax(0,1fr)] items-start gap-7 lg:grid-cols-[2fr_3fr]">
         <Sheet
           title="results.csv" text={`Оценки всех операций файла: ${counted(all.length, "строка", "строки", "строк")}. Они совпадают с оценками на экране.`}
           button={`Скачать results.csv`} onClick={() => download("results.csv", resultsCsv(all))}
@@ -31,9 +31,9 @@ export function ExportScreen() {
             <ul>
               {report.slice(0, 7).map((t) => (
                 <li key={t.transaction_id} className="border-b border-rule last:border-0">
-                  <button type="button" onClick={() => open({ kind: "tx", id: t.transaction_id })} className="grid w-full grid-cols-[120px_1fr_auto] items-baseline gap-3 py-2 text-left hover:bg-paper-dim">
+                  <button type="button" onClick={() => open({ kind: "tx", id: t.transaction_id })} className="grid w-full grid-cols-[120px_1fr_auto] items-baseline gap-3 py-2 max-sm:grid-cols-[1fr_auto] max-sm:gap-y-0.5 text-left hover:bg-paper-dim">
                     <RiskBadge score={t.risk_score} level={t.level} />
-                    <span>{t.sender_account} → {t.receiver_account}{marks.has(`tx:${t.transaction_id}`) && <b className="ml-2 rounded bg-money px-1.5 text-[13px] text-room-deep">Отмечена</b>}</span>
+                    <span className="max-sm:order-last max-sm:col-span-2">{t.sender_account} → {t.receiver_account}{marks.has(`tx:${t.transaction_id}`) && <b className="ml-2 rounded bg-money px-1.5 text-[13px] text-room-deep">Отмечена</b>}</span>
                     <b className="whitespace-nowrap">{money(t.amount)}</b>
                   </button>
                 </li>
@@ -55,7 +55,7 @@ function Sheet({ title, text, button, disabled, onClick, children }: {
   title: string; text: string; button: string; disabled?: boolean; onClick: () => void; children: ReactNode;
 }) {
   return (
-    <section className="paper panel p-8">
+    <section className="paper panel min-w-0 p-8 max-sm:p-5">
       <h2 className="text-4xl">{title}</h2>
       <p className="mt-2 text-ink-soft">{text}</p>
       <button type="button" className="btn btn-main my-5" disabled={disabled} onClick={onClick}>{button}</button>

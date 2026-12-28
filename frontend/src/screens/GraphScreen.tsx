@@ -10,7 +10,8 @@ import { ALERT, LEVEL, LEVELS } from "../lib/risk";
 import { useRoom } from "../state/CaseContext";
 
 const GOLD = "#ffc83d";
-const COMMUNITY_COLORS = ["#45d0ea", "#ffc83d", "#ff5d73", "#a78bfa", "#34d399", "#fb923c"];
+// None of these is a risk colour, the gold of money or the blue of the selection.
+const COMMUNITY_COLORS = ["#34d399", "#f27ee0", "#b5e853", "#a78bfa", "#e8ecff"];
 const STEP_MS = 1700;
 const radius = (n: GNode, focus: string) => (n.id === focus ? 11 : n.level === "high" ? 7.5 : n.level === "medium" ? 7 : 5);
 
@@ -133,10 +134,10 @@ export default function GraphScreen() {
   const listed = useMemo(() => [...data.nodes].sort((a, b) => b.score - a.score), [data]);
 
   return (
-    <div className="grid h-full grid-cols-[310px_minmax(0,1fr)] max-md:grid-cols-1 max-md:grid-rows-[auto_70vh]">
-      <div className="scroll-dark overflow-y-auto border-r border-room-line bg-room px-5 py-6 max-md:max-h-[40vh]">
-        <h1 className="text-5xl">Граф</h1>
-        <form className="mt-4" onSubmit={(e) => { e.preventDefault(); if (known) showOnGraph(draft.trim().toUpperCase()); }}>
+    <div className="grid h-full grid-cols-[310px_minmax(0,1fr)] max-md:grid-cols-1 max-md:grid-rows-[32vh_minmax(0,1fr)]">
+      <div className="scroll-dark overflow-y-auto border-r border-room-line bg-room px-5 py-6 max-md:border-b max-md:border-r-0 max-md:py-4">
+        <h1 className="text-5xl max-md:text-3xl">Граф</h1>
+        <form className="mt-4 max-md:mt-2" onSubmit={(e) => { e.preventDefault(); if (known) showOnGraph(draft.trim().toUpperCase()); }}>
           <label htmlFor="focus" className="font-semibold">Счёт в центре</label>
           <div className="mt-1 flex gap-2">
             <input id="focus" list="accounts" className="field w-full" value={draft} onChange={(e) => setDraft(e.target.value)} />
@@ -159,7 +160,7 @@ export default function GraphScreen() {
             {c.communities.length > 0 && (
               <label className="flex cursor-pointer items-center gap-2">
                 <input type="checkbox" className="size-[18px] accent-[#45d0ea]" checked={colorCommunities} onChange={(e) => setColorCommunities(e.target.checked)} />
-                Подсветить сообщества цветом
+                Обвести сообщества цветом
               </label>
             )}
           </div>
@@ -175,7 +176,7 @@ export default function GraphScreen() {
                 className={`mb-1.5 w-full rounded-xl px-3.5 py-2.5 text-left ${x === chain ? "bg-[#24347c] ring-2 ring-money" : "bg-paper hover:bg-room-lift"}`}
               >
                 <b>{CHAIN_NAME[x.kind]}</b>
-                <span className="block text-[15px] text-room-soft">{counted(x.stops.length, "счёт", "счёта", "счетов")}, {moneyShort(x.legs[x.legs.length - 1].amount)}, {dayMonth(x.legs[0].timestamp)}</span>
+                <span className="block text-[15px] text-room-soft">{counted(x.stops.length, "счёт", "счёта", "счетов")}, {moneyShort(x.arrived)}, {dayMonth(x.legs[0].timestamp)}</span>
               </button>
             </li>
           ))}
@@ -316,8 +317,8 @@ export default function GraphScreen() {
       </div>
 
       {chain && (
-        <div className="flex flex-wrap items-center gap-x-8 gap-y-3 border-t border-room-line bg-paper px-6 py-4">
-          <div aria-live="polite" className="min-h-[54px] w-[270px]">
+        <div className="flex flex-wrap items-center gap-x-8 gap-y-3 border-t border-room-line bg-paper px-6 py-4 max-sm:gap-x-4 max-sm:px-4 max-sm:py-3">
+          <div aria-live="polite" className="min-h-[54px] w-[270px] max-sm:w-[165px]">
             {leg ? (
               <>
                 <p className="text-room-soft">Перевод {step} из {chain.legs.length}, {step === 1 ? dateTime(leg.timestamp) : clockTime(leg.timestamp)}</p>
@@ -325,13 +326,13 @@ export default function GraphScreen() {
               </>
             ) : <p className="text-lg">Начинаем со счёта {chain.legs[0].sender_account}</p>}
           </div>
-          <div className="min-w-[160px] flex-1">
-            <p className="font-display text-4xl font-extrabold leading-none text-money">{leg ? money(leg.amount) : "\u00a0"}</p>
+          <div className="min-w-[160px] flex-1 max-sm:min-w-[130px]">
+            <p className="font-display text-4xl font-extrabold leading-none text-money max-sm:text-3xl">{leg ? money(leg.amount) : "\u00a0"}</p>
             <div className="mt-2.5 flex h-1.5 gap-1" aria-hidden="true">
               {chain.legs.map((l, i) => <span key={l.transaction_id} className={`flex-1 rounded ${i < step ? "bg-money" : "bg-room-line"}`} />)}
             </div>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap gap-2 max-sm:[&>.btn]:px-2.5">
             <button type="button" className="btn" disabled={step === 0} onClick={() => play(step - 1, false)}>Назад</button>
             <button type="button" className="btn btn-main" onClick={() => (step >= chain.legs.length ? play(0, true) : play(step, !playing))}>
               {step >= chain.legs.length ? "Повторить" : playing ? "Пауза" : "Продолжить"}

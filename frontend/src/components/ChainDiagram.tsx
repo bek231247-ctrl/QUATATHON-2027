@@ -5,8 +5,6 @@ import { clockTime, dayMonth, duration, money, parseTime } from "../lib/format";
 
 const LANE = 44;
 const TOP = 34;
-const LEFT = 92;
-const RIGHT = 104;
 const press = (action?: () => void) => action && {
   role: "button", tabIndex: 0, onClick: action,
   onKeyDown: (e: KeyboardEvent) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); action(); } },
@@ -29,25 +27,48 @@ export function ChainDiagram({ chain, onTx, onAccount }: {
   }, []);
 
   const { stops, legs, kind } = chain;
-  const width = Math.max(measured, 340);
+  // On a phone the margins shrink, so that the whole route fits without scrolling sideways.
+  const phone = measured < 420;
+  const [LEFT, INSET, RIGHT] = phone ? [72, 22, 92] : [92, 34, 104];
+  const width = Math.max(measured, 250);
   const height = TOP + LANE * (stops.length - 1) + 30;
   const start = parseTime(legs[0].timestamp);
-  const x = (t: string) => LEFT + 34 + ((parseTime(t) - start) / Math.max(chain.duration, 1)) * (width - LEFT - RIGHT - 34);
+  const x = (t: string) => LEFT + INSET + ((parseTime(t) - start) / Math.max(chain.duration, 1)) * (width - LEFT - RIGHT - INSET);
   const y = (id: string) => TOP + stops.indexOf(id) * LANE;
   const biggest = Math.max(...legs.map((l) => l.amount), 1);
   const thick = (n: number) => 3 + 7 * Math.min(1, n / biggest);
 
-  // In a tight ring the closing arrow would cover the amount before it, so that amount moves left.
-  const closing = kind === "ring" && legs.length > 1 && x(legs[legs.length - 1].timestamp) - x(legs[legs.length - 2].timestamp) < 90;
+  // Amounts normally stand to the right of their line. They move left where that side is taken:
+  // by the closing arrow of a tight ring, or by the next parts of a split sum.
+  const crowds = (i: number) => i < legs.length - 1 && (
+    (kind === "ring" && x(legs[legs.length - 1].timestamp) - x(legs[i].timestamp) < 90) || (kind === "split" && i > 0)
+  );
+  // The widest stretch under a lane that no transfer crosses, for the waiting time.
+  const gap = (x1: number, x2: number, lane: number) => {
+    const walls = legs.filter((l) => Math.min(y(l.sender_account), y(l.receiver_account)) <= lane && Math.max(y(l.sender_account), y(l.receiver_account)) > lane)
+      .map((l) => x(l.timestamp)).filter((at) => at > x1 && at < x2).sort((a, b) => a - b);
+    const edges = [x1, ...walls, x2];
+    return edges.slice(1).map((to, i) => [edges[i], to]).reduce((a, b) => (b[1] - b[0] > a[1] - a[0] ? b : a));
+  };
 
   let pot = 0;
-  const holds = legs.slice(0, -1).map((leg, i) => {
+  const end = legs[legs.length - 1].receiver_account;
+  // A split sum sits on several accounts at once: each one holds its part until its own next transfer.
+  const holds = kind === "split" ? stops.slice(1).flatMap((id) => {
+    const moves = legs.filter((l) => l.sender_account === id || l.receiver_account === id);
+    const [first, final] = [moves[0], moves[moves.length - 1]];
+    if (first === final) return [];
+    return [{
+      id, x1: x(first.timestamp), x2: x(final.timestamp), y: y(id), w: thick(first.amount),
+      text: id === end || id === legs[0].receiver_account ? "" : duration(parseTime(final.timestamp) - parseTime(first.timestamp)),
+    }];
+  }) : legs.slice(0, -1).map((leg, i) => {
     const next = legs[i + 1];
     pot += leg.amount;
     return {
       id: leg.transaction_id, x1: x(leg.timestamp), x2: x(next.timestamp), y: y(leg.receiver_account),
       w: thick(kind === "collect" ? pot : leg.amount),
-      text: kind === "collect" || (i === legs.length - 3 && closing) ? "" : duration(parseTime(next.timestamp) - parseTime(leg.timestamp)),
+      text: kind === "collect" || crowds(i + 1) ? "" : duration(parseTime(next.timestamp) - parseTime(leg.timestamp)),
     };
   });
   let lastTick = -Infinity;
@@ -82,7 +103,7 @@ export function ChainDiagram({ chain, onTx, onAccount }: {
             const to = y(leg.receiver_account);
             const dir = Math.sign(to - from) || 1;
             const last = i === legs.length - 1;
-            const crowded = closing && i === legs.length - 2;
+            const crowded = crowds(i);
             return (
               <g
                 key={leg.transaction_id} className="leg" {...press(onTx && (() => onTx(leg.transaction_id)))}
@@ -95,17 +116,23 @@ export function ChainDiagram({ chain, onTx, onAccount }: {
                 {last
                   ? <path className="head" d={`M${cx - 9} ${to - dir * 14}H${cx + 9}L${cx} ${to}Z`} />
                   : <circle className="joint" cx={cx} cy={to} r={thick(leg.amount) / 2} />}
-                {(kind !== "collect" || last) && (
-                  <text className="amount" x={crowded ? cx - 11 : cx + 11} textAnchor={crowded ? "end" : "start"} y={(last ? (from + to) / 2 : from + (dir * LANE) / 2) + 5}>
-                    {money(leg.amount)}
+                {(last || (kind === "split" ? leg.receiver_account !== end : kind !== "collect")) && (
+                  <text
+                    className="amount" x={crowded ? cx - 11 : cx + 11} textAnchor={crowded ? "end" : "start"}
+                    y={(kind === "split" ? to - (dir * LANE) / 2 : last ? (from + to) / 2 : from + (dir * LANE) / 2) + 5}
+                  >
+                    {money(last ? chain.arrived : leg.amount)}
                   </text>
                 )}
               </g>
             );
           })}
-          {holds.map((h) => h.text && h.x2 - h.x1 > 66
-            ? <text key={h.id} className="hold" x={(h.x1 + h.x2) / 2} y={h.y + 21} textAnchor="middle">{h.text}</text>
-            : null)}
+          {holds.map((h) => {
+            const [from, to] = gap(h.x1, h.x2, h.y);
+            return h.text && to - from > 66
+              ? <text key={h.id} className="hold" x={(from + to) / 2} y={h.y + 21} textAnchor="middle">{h.text}</text>
+              : null;
+          })}
         </g>
       </svg>
     </div>

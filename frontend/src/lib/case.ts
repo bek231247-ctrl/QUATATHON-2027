@@ -2,7 +2,7 @@ import type { Account, AnalyzeResponse, Chain, Community, Transaction } from "..
 import { parseTime } from "./format";
 import { ALERT } from "./risk";
 
-export type ChainKind = "ring" | "relay" | "collect";
+export type ChainKind = "ring" | "relay" | "collect" | "split";
 export interface CaseChain extends Chain {
   key: string;
   kind: ChainKind;
@@ -11,11 +11,14 @@ export interface CaseChain extends Chain {
   legs: Transaction[];
   score: number;
   duration: number;
+  /** What reached the end of the route. */
+  arrived: number;
 }
 export const CHAIN_NAME: Record<ChainKind, string> = {
   ring: "Кольцо",
   relay: "Цепочка посредников",
   collect: "Сбор и вывод",
+  split: "Разделили и собрали",
 };
 
 /** The server reply with lookups added. */
@@ -63,8 +66,10 @@ export function describeChain(chain: Chain, tx: Map<string, Transaction>): CaseC
     .sort((a, b) => parseTime(a.timestamp) - parseTime(b.timestamp));
   if (!legs.length) return null;
   const last = legs[legs.length - 1];
+  const gathered = legs.filter((l) => l.receiver_account === last.receiver_account);
   const kind: ChainKind =
-    last.receiver_account === legs[0].sender_account ? "ring"
+    gathered.length > 1 && legs.filter((l) => l.sender_account === legs[0].receiver_account).length > 1 ? "split"
+    : last.receiver_account === legs[0].sender_account ? "ring"
     : new Set(legs.map((l) => l.sender_account)).size > 2 && legs.slice(0, -1).every((l) => l.receiver_account === last.sender_account) ? "collect"
     : "relay";
   // Accounts are listed again from the transfers, in case the reply orders or omits some.
@@ -75,6 +80,7 @@ export function describeChain(chain: Chain, tx: Map<string, Transaction>): CaseC
     kind, stops, legs,
     score: Math.max(...legs.map((l) => l.risk_score)),
     duration: parseTime(last.timestamp) - parseTime(legs[0].timestamp),
+    arrived: kind === "split" ? gathered.reduce((sum, l) => sum + l.amount, 0) : last.amount,
   };
 }
 
