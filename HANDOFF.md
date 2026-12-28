@@ -1,7 +1,7 @@
 # HANDOFF.md
 
 ## Current State
-- Status: Full stack (`backend/` + `fraud_engine/` v2 + `frontend/`) merged into `main` (`fraud_engine_connected: true`, `0..100` risk scale, alert threshold `70`); `contracts/api.json` v0.1.0 untouched.
+- Status: Full stack (`backend/` + analytics/compare/audit + `fraud_engine/` v2 + `frontend/` + analyst features) merged into `main` (`fraud_engine_connected: true`, `0..100` risk scale, alert threshold `70`); `contracts/api.json` v0.1.0 untouched. Ready for final frontend test/build on Node.js 22.18+, demo video (≤ 3 min), and PDF (≤ 5 стр.).
 - Sample data: official `transactions.csv` in repo root is active first (`transactions.csv` → `contracts/sample_transactions.csv` → `backend/sample_data.py`; `sample_file_present: true`).
 
 ## Log
@@ -84,6 +84,12 @@
   - **Review Statuses & Account Report Export:** added persisted statuses (`Новое` / `На проверке` / `Ложная тревога`) synced with `marks` + short analyst note in `CaseContext.tsx`, shown in `CasePanel.tsx` and `OperationsScreen.tsx`, plus account report exports in `Markdown (.md)`, `JSON (.json)`, and printable PDF view (`Печать / PDF`).
   - **Integrity & Contract:** `contracts/api.json` v0.1.0, `fraud_engine/`, and root `results.csv` untouched. Verified: `python -m pytest backend/tests -v` (**23 passed**), `fraud_engine/tests` (**13 passed**), live `uvicorn` (`results.csv` 1000 rows, **45 flagged `>= 70`**, 100% match with `POST /api/analyze`, `POST /api/assistant/explain-account` OK on `ACC0188`), ethics audit (`ETHICS_FORBIDDEN: NONE`).
   - **To verify on Node.js 22.18+:** run `cd frontend && npm install && npm test && npm run build`, visually check `Сообщества` filter & halo highlight in `Граф`, test `Статус разбора` + `Заметка аналитика` + `Объясни этот счёт` + `.md`/`.json`/`Печать / PDF` export, and optionally run `npm run make-mock`.
+- **[Backend Analytics, Compare & Audit (`feat/backend-analytics`)]**
+  - **Analytics & CSV diagnostics:** added `backend/analytics.py`, `parse_and_validate_csv_with_diagnostics` in `backend/csv_loader.py`, additive optional `AnalyzeResponse.diagnostics` (`detected_schema`, `had_utf8_bom`, `total_rows_read`, `duplicate_tx_count`/`duplicate_tx_ids`, `normalized_timestamps_count`, `default_currency_applied_count`, `profile_only_high_risk_count`), and `GET /api/jobs/{job_id}/analytics` (`by_day`, `by_hour` 0..23, `by_channel`, `by_city`, `by_rule`, `by_account_tag`, `communities`, explicit `ethics_note`).
+  - **Run comparison:** added cached `JobSummaryBrief` list (`GET /api/jobs`) and `GET /api/jobs/compare?base_job_id=...&target_job_id=...` (`flagged_delta`, `max_risk_delta`, `total_transactions_delta`, `newly_flagged_ids`, `no_longer_flagged_ids`, per-transaction `score_diffs`).
+  - **Demo roles & draft audit log:** added `backend/audit.py` with optional `X-Demo-Role` header (`analyst` | `lead` | `auditor`; default `analyst`; `403` for `auditor` on mutating endpoints `POST /api/audit`, `POST /api/results/save`, `POST /api/analyze?save_results=true`) and `GET /api/audit` + `POST /api/audit` (draft audit log stored in memory + gitignored `data/uploads/audit_log.jsonl`).
+  - **Assistant transparency:** added `mode` (`llm` | `deterministic_fallback`), `features_anonymized: true`, and `anonymization_note` to `POST /api/assistant/explain-account`.
+  - **Integrity:** `contracts/api.json`, `fraud_engine/`, `frontend/` source code, and root `results.csv` (1000 rows, **45 flagged `>= 70`**, UTF-8 without BOM) untouched. Verified: `python -m pytest backend/tests -v` (**27 passed**), `fraud_engine/tests` (**13 passed**). Merged into `main` (`--no-ff`), excluding unrelated `frontend/package-lock.json`.
 
 ## Active Risks / Assumptions
 - CORS must be enabled on `backend/` for local frontend dev.

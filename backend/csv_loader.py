@@ -14,6 +14,7 @@ from typing import Any
 from backend.sample_data import FALLBACK_SAMPLE_CSV
 from backend.schemas import (
     CASE_REQUIRED_COLUMNS,
+    CsvDiagnosticsOut,
     LEGACY_REQUIRED_COLUMNS,
     NormalizedTransaction,
 )
@@ -124,8 +125,18 @@ def _detect_schema(header_set: set[str]) -> tuple[str, tuple[str, ...]]:
 
 def parse_and_validate_csv(raw_bytes: bytes) -> list[NormalizedTransaction]:
     """Decode, validate headers and rows (CASE.md or legacy schema), and normalize."""
+    transactions, _diagnostics = parse_and_validate_csv_with_diagnostics(raw_bytes)
+    return transactions
+
+
+def parse_and_validate_csv_with_diagnostics(
+    raw_bytes: bytes,
+) -> tuple[list[NormalizedTransaction], CsvDiagnosticsOut]:
+    """Parse/validate CSV and return deterministic normalization & quality diagnostics."""
     if not raw_bytes:
         raise CSVValidationError("CSV file is empty.")
+
+    had_utf8_bom = raw_bytes.startswith(b"\xef\xbb\xbf")
 
     try:
         text = raw_bytes.decode("utf-8-sig")
@@ -158,6 +169,12 @@ def parse_and_validate_csv(raw_bytes: bytes) -> list[NormalizedTransaction]:
 
     transactions: list[NormalizedTransaction] = []
     row_errors: list[dict[str, Any]] = []
+    seen_tx_ids: set[str] = set()
+    duplicate_tx_ids: set[str] = set()
+    duplicate_tx_count = 0
+    normalized_timestamps_count = 0
+    default_currency_applied_count = 0
+    total_rows_read = 0
 
     for row_number, row in enumerate(reader, start=2):
         values_for_check = [
@@ -166,6 +183,7 @@ def parse_and_validate_csv(raw_bytes: bytes) -> list[NormalizedTransaction]:
         if all(not v.strip() for v in values_for_check):
             continue
 
+        total_rows_read += 1
         row_issues: list[str] = []
 
         tx_id = (row.get("transaction_id") or row.get("tx_id") or "").strip()
@@ -191,8 +209,13 @@ def parse_and_validate_csv(raw_bytes: bytes) -> list[NormalizedTransaction]:
             )
 
         raw_currency = (row.get("currency") or "").strip().upper()
+        used_default_currency = False
         if schema_format == "case":
-            currency = raw_currency or "KZT"
+            if raw_currency:
+                currency = raw_currency
+            else:
+                currency = "KZT"
+                used_default_currency = True
         else:
             currency = raw_currency
             if not currency:
@@ -245,6 +268,18 @@ def parse_and_validate_csv(raw_bytes: bytes) -> list[NormalizedTransaction]:
                 row_errors.append({"row": row_number, "errors": row_issues})
             continue
 
+        if tx_id in seen_tx_ids:
+            duplicate_tx_count += 1
+            duplicate_tx_ids.add(tx_id)
+        else:
+            seen_tx_ids.add(tx_id)
+
+        if raw_timestamp.strip() != timestamp:
+            normalized_timestamps_count += 1
+
+        if used_default_currency:
+            default_currency_applied_count += 1
+
         transactions.append(
             NormalizedTransaction(
                 tx_id=tx_id,
@@ -271,4 +306,13 @@ def parse_and_validate_csv(raw_bytes: bytes) -> list[NormalizedTransaction]:
     if not transactions:
         raise CSVValidationError("CSV contains no transaction rows.")
 
-    return transactions
+    diagnostics = CsvDiagnosticsOut(
+        detected_schema=schema_format,  # type: ignore[arg-type]
+        had_utf8_bom=had_utf8_bom,
+        total_rows_read=total_rows_read,
+        duplicate_tx_count=duplicate_tx_count,
+        duplicate_tx_ids=sorted(duplicate_tx_ids)[:20],
+        normalized_timestamps_count=normalized_timestamps_count,
+        default_currency_applied_count=default_currency_applied_count,
+    )
+    return transactions, diagnostics

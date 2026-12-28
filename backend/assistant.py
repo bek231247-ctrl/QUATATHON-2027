@@ -19,6 +19,11 @@ ETHICS_DISCLAIMER = (
     "решение всегда принимает человек."
 )
 
+ANONYMIZATION_NOTE = (
+    "Передаются только обезличенные идентификаторы счетов/операций и "
+    "агрегированные признаки риска (без ФИО, номеров карт и ИИН)."
+)
+
 FORBIDDEN_TERMS: tuple[str, ...] = ("винов", "заблок", "преступник", "мошенник")
 
 LEVEL_LABELS_RU: dict[RiskLevel, str] = {
@@ -183,6 +188,9 @@ def build_deterministic_explanation(
         account_id=account.account_id,
         is_draft=True,
         source="deterministic_fallback",
+        mode="deterministic_fallback",
+        features_anonymized=True,
+        anonymization_note=ANONYMIZATION_NOTE,
         disclaimer=ETHICS_DISCLAIMER,
         summary="\n".join(lines),
         risk_score=account.risk_score,
@@ -295,6 +303,9 @@ def explain_account(
         return base.model_copy(
             update={
                 "source": "llm",
+                "mode": "llm",
+                "features_anonymized": True,
+                "anonymization_note": ANONYMIZATION_NOTE,
                 "is_draft": True,
                 "disclaimer": ETHICS_DISCLAIMER,
                 "summary": f"Черновик (ИИ-подсказка аналитику):\n\n{llm_text}\n\n{ETHICS_DISCLAIMER}",
