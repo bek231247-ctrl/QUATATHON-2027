@@ -84,6 +84,11 @@ python -m fraud_engine.evaluate
 
 ## 3. Демо-данные и генерация финального `results.csv`
 
+### Где лежат демо-данные и результаты оценки
+- `./transactions.csv` — официальный демо-набор на **1000 транзакций** (`T000001..T001000`) из материалов кейса (личный кабинет / чат организаторов хакатона), отслеживается прямо в корне репозитория.
+- `./results.csv` — итоговый файл риск-оценок по `./transactions.csv` в корне репозитория (`1000` строк `T000001..T001000`, колонки `transaction_id,risk_score`, UTF-8 без BOM, **91** сработка `>= 70`, 100% совпадение с `POST /api/analyze` и `backend/results_exporter.py`).
+- `contracts/sample_transactions.csv` — дополнительный синтетический резервный набор (`1000` строк).
+
 ### Входной формат CSV (`CASE.md`)
 ```text
 transaction_id,timestamp,sender_account,receiver_account,amount,channel,city,sender_account_age_days
