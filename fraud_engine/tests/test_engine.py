@@ -113,6 +113,50 @@ class EngineTest(unittest.TestCase):
         self.assertIn("AMOUNT_SPIKE", codes(out[-1]))
         self.assertLess(out[-1]["risk_score"], ALERT_THRESHOLD)
 
+    def test_split_payment_to_one_recipient_alerts(self):
+        out = score_transactions([tx(n, f"{10 + n}:00:00", "A", "B", 49700 + n) for n in range(4)])
+        for row in out:
+            self.assertIn("SPLIT_PAYMENT", codes(row))
+            self.assertGreaterEqual(row["risk_score"], ALERT_THRESHOLD)
+        self.assertLess(score_transactions([tx(1, "10:00:00", "A", "B", 49900)])[0]["risk_score"], 40)
+
+    def test_night_series_alerts_but_day_payroll_does_not(self):
+        def series(hour):
+            return score_transactions([tx(n, f"{hour}:{n * 4:02d}:00", "A", f"R{n}", 60000 + n) for n in range(5)])
+        for row in series("03"):
+            self.assertIn("NIGHT_SERIES", codes(row))
+            self.assertGreaterEqual(row["risk_score"], ALERT_THRESHOLD)
+        for row in series("10"):
+            self.assertLess(row["risk_score"], ALERT_THRESHOLD)
+
+    def test_split_and_merged_sum_alerts_on_every_leg(self):
+        rows = [tx(0, "10:00:00", "S", "HUB", 900000)]
+        for n, x in enumerate((268000, 295000, 310000), 1):
+            rows += [tx(n, f"10:1{n}:00", "HUB", f"M{n}", x), tx(n + 5, f"10:4{n}:00", f"M{n}", "END", x * 0.97)]
+        for row in score_transactions(rows):
+            self.assertIn("SPLIT_AND_MERGE", codes(row))
+            self.assertGreaterEqual(row["risk_score"], ALERT_THRESHOLD)
+
+    def test_staff_paying_the_same_landlord_is_not_a_split(self):
+        rows = []
+        for n in range(4):
+            rows += [tx(n, f"10:0{n}:00", "EMPLOYER", f"P{n}", 260000), tx(n + 5, f"12:0{n}:00", f"P{n}", "LANDLORD", 240000)]
+        for row in score_transactions(rows):
+            self.assertNotIn("SPLIT_AND_MERGE", codes(row))
+            self.assertLess(row["risk_score"], ALERT_THRESHOLD)
+
+    def test_collector_alerts_only_when_the_money_leaves(self):
+        paid = [tx(n, f"{8 + n:02d}:00:00", f"P{n}", "HUB", 20000 + n) for n in range(6)]
+        for row in score_transactions(paid):
+            self.assertLess(row["risk_score"], ALERT_THRESHOLD)
+        for row in score_transactions(paid + [tx(9, "20:00:00", "HUB", "END", 118000, age=7)]):
+            self.assertGreaterEqual(row["risk_score"], ALERT_THRESHOLD)
+
+    def test_row_order_does_not_change_scores(self):
+        rows = [tx(n, f"{n % 24:02d}:{n % 60:02d}:00", f"A{n % 7}", f"B{n % 5}", 1000 * (n % 13 + 1)) for n in range(60)]
+        scores = {row["tx_id"]: row["risk_score"] for row in score_transactions(rows)}
+        self.assertEqual(scores, {row["tx_id"]: row["risk_score"] for row in score_transactions(rows[::-1])})
+
     def test_city_and_channel_never_change_scores(self):
         rows = [tx(n, f"0{n % 6}:00:00", f"A{n % 5}", f"B{n % 7}", 1000 * n + 500) for n in range(40)]
         moved = [{**row, "city": "Актобе", "channel": "atm"} for row in rows]

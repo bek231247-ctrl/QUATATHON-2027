@@ -22,6 +22,7 @@ MEDIUM_THRESHOLD = 40
 # Each behavioural rule weighs less than ALERT_THRESHOLD, so one signal alone never alerts.
 CYCLE_POINTS = 45
 COLLECT_POINTS = 45
+SPLIT_MERGE_POINTS = 45
 CHAIN_POINTS = 40
 TRANSIT_POINTS = 40
 TRANSIT_SLOW_POINTS = 30  # forwarded within hours, not within the hour
@@ -30,9 +31,12 @@ TRANSIT_SOURCE_SLOW_POINTS = 20
 SPIKE_HIGH_POINTS = 40
 SPIKE_POINTS = 30
 SPIKE_EXPLAINED_POINTS = 15  # the money had just arrived, e.g. rent paid out of a salary
-THRESHOLD_POINTS = 20  # one price like 49 900 is weak evidence; repeats are not
+THRESHOLD_POINTS = 10  # one price like 49 900 is weak evidence; repeats are not
+THRESHOLD_PAIR_POINTS = 20
 THRESHOLD_REPEAT_POINTS = 40
+SPLIT_PAYMENT_POINTS = 30  # on top of the line above: the repeats all go to one recipient
 BURST_POINTS = 35
+NIGHT_SERIES_POINTS = 55  # replaces BURST_POINTS at night
 FAN_IN_POINTS = 30
 NIGHT_POINTS = 15
 NEW_RECIPIENT_POINTS = 15  # only on top of a sharp amount spike
@@ -55,14 +59,18 @@ CYCLE_SEARCH_LIMIT = 2000  # keeps dense graphs fast
 TRANSIT_FAST = timedelta(hours=1)
 TRANSIT_WINDOW = timedelta(hours=6)
 FORWARD_MIN, FORWARD_MAX = 0.80, 1.05  # a mule may keep a fee of up to 20%
+TRANSIT_MIN_AMOUNT = 10_000  # small sums match by coincidence
 CHAIN_MIN_LEGS = 3
 CHAIN_MAX_LEGS = 12
 BURST_WINDOW = timedelta(minutes=10)
 BURST_MIN = 4
+NIGHT_SERIES_WINDOW = timedelta(minutes=30)
+THRESHOLD_REPEAT_MIN = 3
 FAN_IN_WINDOW = timedelta(hours=24)
 FAN_IN_MIN = 5
-COLLECT_WINDOW = timedelta(hours=24)
+COLLECT_WINDOWS = (timedelta(hours=24), timedelta(hours=48))
 COLLECT_MIN_SENDERS = 4
+COLLECT_MIN_TOTAL = 50_000
 SMURF_MIN_SENDERS = 3
 SPIKE_MIN_HISTORY = 3
 NEW_ACCOUNT_DAYS = 30
@@ -91,7 +99,7 @@ def _gap(delta: timedelta) -> str:
 
 def _forwards(received: float, sent: float) -> bool:
     """True when ``sent`` is (almost) the whole of ``received``."""
-    return received > 0 and FORWARD_MIN * received <= sent <= FORWARD_MAX * received
+    return received >= TRANSIT_MIN_AMOUNT and FORWARD_MIN * received <= sent <= FORWARD_MAX * received
 
 
 def _level(score: int) -> str:
@@ -214,6 +222,64 @@ def _find_chains(
     return found
 
 
+def _find_collectors(
+    rows: list[dict[str, Any]], times: list[datetime], outgoing: _Index, incoming: _Index
+) -> tuple[dict[int, tuple[float, int, timedelta]], dict[int, int]]:
+    """Many people pay in, then one transfer empties the account.
+
+    Returns {emptying transfer: (total, payers, time taken)} and {paying-in transfer: payers}.
+    """
+    emptied: dict[int, tuple[float, int, timedelta]] = {}
+    paid_in: dict[int, int] = {}
+    for i, row in enumerate(rows):
+        for window in COLLECT_WINDOWS:
+            legs = [
+                j
+                for j in incoming.between(row["from_account"], times[i] - window, times[i])
+                if j != i and rows[j]["from_account"] not in (row["from_account"], row["to_account"])
+            ]
+            payers = {rows[j]["from_account"] for j in legs}
+            total = sum(rows[j]["amount"] for j in legs)
+            if (
+                len(payers) >= COLLECT_MIN_SENDERS
+                and total >= COLLECT_MIN_TOTAL
+                and _forwards(total, row["amount"])
+            ):
+                emptied[i] = (total, len(payers), times[i] - times[legs[0]])
+                for j in legs:
+                    paid_in[j] = max(paid_in.get(j, 0), len(payers))
+                break
+    return emptied, paid_in
+
+
+def _find_split_merges(
+    rows: list[dict[str, Any]], times: list[datetime], outgoing: _Index, incoming: _Index
+) -> dict[int, tuple[str, int, str]]:
+    """One sum is split between several accounts and gathered again on another one.
+
+    Returns {transfer: (splitting account, number of branches, gathering account)}.
+    The splitting account must itself have just received the money: an employer whose staff
+    all pay the same landlord does not match.
+    """
+    found: dict[int, tuple[str, int, str]] = {}
+    for source, row in enumerate(rows):
+        hub, start = row["to_account"], times[source]
+        branches: dict[str, dict[str, tuple[int, int]]] = defaultdict(dict)
+        for out in outgoing.between(hub, start, start + TRANSIT_WINDOW):
+            middle = rows[out]["to_account"]
+            if middle in (hub, row["from_account"]):
+                continue
+            for last in outgoing.between(middle, times[out], times[out] + TRANSIT_WINDOW):
+                target = rows[last]["to_account"]
+                if target not in (hub, middle) and _forwards(rows[out]["amount"], rows[last]["amount"]):
+                    branches[target].setdefault(middle, (out, last))
+        for target, legs in branches.items():
+            if len(legs) >= 2 and _forwards(row["amount"], sum(rows[o]["amount"] for o, _ in legs.values())):
+                for i in (source, *(i for pair in legs.values() for i in pair)):
+                    found.setdefault(i, (hub, len(legs), target))
+    return found
+
+
 def _model_points(
     rows: list[dict[str, Any]], times: list[datetime], outgoing: _Index, incoming: _Index
 ) -> list[float]:
@@ -240,10 +306,12 @@ def _model_points(
             math.log1p(len(incoming.between(sender, now - day, now))),
             math.log1p(seen_pairs[(sender, receiver)]),
         ])
-    return [
-        MODEL_MAX_POINTS * min(1.0, max(0.0, (score - 0.40) / 0.30))
-        for score in isolation_scores(features)
-    ]
+    # The forest samples by position, so fix the order: a re-sorted file gets the same scores.
+    order = sorted(range(len(rows)), key=lambda i: (times[i], str(rows[i].get("tx_id")), i))
+    points = [0.0] * len(rows)
+    for i, score in zip(order, isolation_scores([features[i] for i in order])):
+        points[i] = MODEL_MAX_POINTS * min(1.0, max(0.0, (score - 0.40) / 0.30))
+    return points
 
 
 def _max_distinct_senders(
@@ -285,6 +353,8 @@ def score_transactions(transactions: list[dict[str, Any]]) -> list[dict[str, Any
     incoming = _Index(rows, times, "to_account")
     cycles = _find_cycles(rows, times, outgoing)
     chains = _find_chains(rows, times, outgoing)
+    emptied, paid_in = _find_collectors(rows, times, outgoing, incoming)
+    split_merges = _find_split_merges(rows, times, outgoing, incoming)
     model = _model_points(rows, times, outgoing, incoming)
     fan_in: dict[int, int] = {}
     for account in {row["to_account"] for row in rows}:
@@ -311,20 +381,29 @@ def score_transactions(transactions: list[dict[str, Any]]) -> list[dict[str, Any
                 + " → ".join(chains[i]),
             ))
 
-        # Collector: many people pay in, then one transfer empties the account.
-        collected = [
-            j
-            for j in incoming.between(sender, now - COLLECT_WINDOW, now)
-            if j != i and rows[j]["from_account"] not in (sender, receiver)
-        ]
-        payers = {rows[j]["from_account"] for j in collected}
-        pot = sum(rows[j]["amount"] for j in collected)
-        if len(payers) >= COLLECT_MIN_SENDERS and 0.80 * pot <= amount <= 1.05 * pot:
+        if i in split_merges:
+            hub, count, target = split_merges[i]
+            signals.append((
+                SPLIT_MERGE_POINTS,
+                "SPLIT_AND_MERGE",
+                f"{hub} разделил сумму на {count} счёта, и она снова собралась у {target}"
+                if count < 5 else
+                f"{hub} разделил сумму на {count} счетов, и она снова собралась у {target}",
+            ))
+
+        if i in emptied:
+            total, count, span = emptied[i]
             signals.append((
                 COLLECT_POINTS,
                 "COLLECT_AND_FORWARD",
-                f"Счёт собрал {_money(pot)} от {len(payers)} отправителей за сутки "
+                f"Счёт собрал {_money(total)} от {count} отправителей за {_gap(span)} "
                 "и отправил почти всё одним переводом",
+            ))
+        elif i in paid_in:
+            signals.append((
+                COLLECT_POINTS,
+                "COLLECT_SOURCE",
+                f"Получатель собрал деньги от {paid_in[i]} отправителей и вывел почти всё одним переводом",
             ))
 
         # Transit: the sender forwards money it has just received.
@@ -353,7 +432,13 @@ def score_transactions(transactions: list[dict[str, Any]]) -> list[dict[str, Any
                 for j in outgoing.between(receiver, now, now + TRANSIT_WINDOW)
                 if j != i and rows[j]["to_account"] != receiver and _forwards(amount, rows[j]["amount"])
             ]
-            if onward:
+            if i in split_merges and split_merges[i][0] == receiver:
+                signals.append((
+                    TRANSIT_SOURCE_POINTS,
+                    "PASS_THROUGH_SOURCE",
+                    "Получатель переслал почти всю эту сумму дальше по частям",
+                ))
+            elif onward:
                 wait = min(onward)
                 quick = wait <= TRANSIT_FAST or i in chains
                 signals.append((
@@ -395,6 +480,11 @@ def score_transactions(transactions: list[dict[str, Any]]) -> list[dict[str, Any
                 for j in outgoing.between(sender, now - FAN_IN_WINDOW, now + FAN_IN_WINDOW)
                 if _near_threshold(rows[j]["amount"]) == limit
             )
+            same_pair = [
+                rows[j]["amount"]
+                for j in outgoing.between(sender, now - FAN_IN_WINDOW, now + FAN_IN_WINDOW)
+                if rows[j]["to_account"] == receiver and _near_threshold(rows[j]["amount"]) == limit
+            ]
             message = f"Сумма чуть ниже круглого порога {_money(limit)}"
             if similar > 1:
                 message += f", таких переводов за сутки: {similar}"
@@ -411,17 +501,41 @@ def score_transactions(transactions: list[dict[str, Any]]) -> list[dict[str, Any
                     f"пришли такие же от разных счетов: {len(smurfs)}"
                 )
             signals.append((
-                THRESHOLD_REPEAT_POINTS if similar > 1 or coordinated else THRESHOLD_POINTS,
+                THRESHOLD_REPEAT_POINTS if similar >= THRESHOLD_REPEAT_MIN or coordinated
+                else THRESHOLD_PAIR_POINTS if similar > 1 else THRESHOLD_POINTS,
                 "STRUCTURING_THRESHOLD",
                 message,
             ))
+            if len(same_pair) >= THRESHOLD_REPEAT_MIN:
+                signals.append((
+                    SPLIT_PAYMENT_POINTS,
+                    "SPLIT_PAYMENT",
+                    f"Похоже на дробление: {len(same_pair)} таких переводов одному получателю, "
+                    f"вместе {_money(sum(same_pair))}",
+                ))
 
         # Largest number of the sender's transfers in any 10-minute window containing this one.
         burst = max(
             len(outgoing.between(sender, times[j], times[j] + BURST_WINDOW))
             for j in outgoing.between(sender, now - BURST_WINDOW, now)
         )
-        if burst >= BURST_MIN:
+        series = max(
+            (
+                [k for k in outgoing.between(sender, times[j], times[j] + NIGHT_SERIES_WINDOW)
+                 if times[k].hour <= 5]
+                for j in outgoing.between(sender, now - NIGHT_SERIES_WINDOW, now)
+            ),
+            key=lambda found: len({rows[k]["to_account"] for k in found}),
+        ) if now.hour <= 5 else []
+        people = len({rows[k]["to_account"] for k in series})
+        if people >= BURST_MIN:
+            span = times[series[-1]] - times[series[0]]
+            signals.append((
+                NIGHT_SERIES_POINTS,
+                "NIGHT_SERIES",
+                f"Ночная серия: деньги ушли на {people} разных счетов за {_gap(span)}",
+            ))
+        elif burst >= BURST_MIN:
             signals.append((
                 BURST_POINTS,
                 "BURST_TRANSFERS",
@@ -445,7 +559,7 @@ def score_transactions(transactions: list[dict[str, Any]]) -> list[dict[str, Any
         # Account age only adds weight to a large amount; city and channel are never scored.
         age = row.get("sender_account_age_days")
         if age is not None and age <= NEW_ACCOUNT_DAYS and amount >= NEW_ACCOUNT_AMOUNT:
-            if waits:
+            if waits or i in emptied:
                 signals.append((
                     NEW_ACCOUNT_TRANSIT_POINTS,
                     "NEW_ACCOUNT_TRANSIT",
@@ -493,6 +607,7 @@ def score_transactions(transactions: list[dict[str, Any]]) -> list[dict[str, Any
 # sender, so a shop or a victim's counterparty does not inherit the full score.
 RECEIVER_CODES = frozenset({
     "CYCLE_RETURN", "RELAY_CHAIN", "PASS_THROUGH_SOURCE", "FAN_IN_RECEIVER",
+    "COLLECT_SOURCE", "SPLIT_AND_MERGE",
 })
 # The same signals, worded for the account on the receiving end.
 RECEIVER_WORDING = {
@@ -503,6 +618,8 @@ RECEIVER_WORDING = {
     "STRUCTURING_THRESHOLD": "Получил сумму чуть ниже круглого порога",
     "BURST_TRANSFERS": "Получил серию переводов за 10 минут",
     "NIGHT_OPERATION": "Получил перевод ночью",
+    "SPLIT_PAYMENT": "Получил несколько таких переводов подряд, похоже на дробление суммы",
+    "NIGHT_SERIES": "Получил один из ночной серии переводов на разные счета",
     "NEW_ACCOUNT_HIGH_VALUE": "Получил крупную сумму с нового счёта",
     "NEW_ACCOUNT_TRANSIT": "Получил деньги, которые новый счёт сразу переслал",
 }
@@ -516,6 +633,7 @@ ROLE_TAGS = {
     ("PASS_THROUGH_TRANSIT", "out"): "transit",
     ("PASS_THROUGH_SOURCE", "in"): "transit",
     ("COLLECT_AND_FORWARD", "out"): "collector",
+    ("COLLECT_SOURCE", "in"): "collector",
     ("FAN_IN_RECEIVER", "in"): "collector",
 }
 HUB_MIN_TRANSFERS = 5
@@ -538,6 +656,8 @@ def score_accounts(scored: list[dict[str, Any]]) -> list[dict[str, Any]]:
         for side, row in legs[account]:
             codes = {reason["code"] for reason in row["reasons"]}
             involved = side == "out" or bool(codes & RECEIVER_CODES)
+            if side == "out" and "COLLECT_SOURCE" in codes:
+                involved = False  # people who paid a collector may well be its victims
             value = row["risk_score"] * (1.0 if involved else RECEIVER_SHARE)
             best = max(best, value)
             alerts += involved and row["risk_score"] >= ALERT_THRESHOLD

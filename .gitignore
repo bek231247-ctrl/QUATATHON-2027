@@ -22,7 +22,6 @@ build/
 .idea/
 *.swp
 
-# Optional large test dumps (keep contracts/sample_transactions.csv and results.csv)
-/transactions.csv
+# Optional large test dumps (keep transactions.csv, contracts/sample_transactions.csv and results.csv)
 data/uploads/*
 !data/uploads/.gitkeep

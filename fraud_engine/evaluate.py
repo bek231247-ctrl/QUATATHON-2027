@@ -108,7 +108,41 @@ def generate(seed: int, background: int = 850) -> tuple[list[dict[str, Any]], di
         ages[mule] = rng.randrange(1, 20)
         add(t, drop(), mule, x, "fresh_mule")
         add(t + timedelta(minutes=rng.randrange(20, 300)), mule, drop(), x * rng.uniform(0.92, 0.98), "fresh_mule")
+    for _ in range(2):  # a sum split between accounts and gathered again
+        source, hub, target, t = rng.choice(people), drop(), drop(), day(9, 16)
+        x, n = rng.uniform(4e5, 1e6), rng.randrange(2, 5)
+        add(t, source, hub, x, "split_merge")
+        for _ in range(n):
+            middle = drop()
+            sent = t + timedelta(minutes=rng.randrange(5, 60))
+            add(sent, hub, middle, x * 0.96 / n, "split_merge")
+            add(sent + timedelta(minutes=rng.randrange(5, 90)), middle, target, x * 0.93 / n, "split_merge")
+    for _ in range(2):  # one payment cut into pieces under a round limit
+        a, b, t, limit = rng.choice(people), drop(), day(9, 15), rng.choice((50_000, 100_000, 200_000))
+        for _ in range(rng.randrange(4, 7)):
+            add(t, a, b, limit * rng.uniform(0.965, 0.998), "split_payment")
+            t += timedelta(minutes=rng.randrange(15, 60))
+    for _ in range(2):  # an account emptied to strangers at night
+        a, t = rng.choice(people), day(1, 5)
+        for _ in range(rng.randrange(4, 7)):
+            add(t, a, drop(), typical[a] * rng.uniform(1, 6), "night_series")
+            t += timedelta(minutes=rng.randrange(1, 6))
+    hub, t, total = drop(), day(9, 14), 0.0  # a collector that takes more than a day
+    for payer in rng.sample(people, 10):
+        x = rng.uniform(14_000, 45_000)
+        total += x
+        add(t, payer, hub, x, "slow_collect")
+        t += timedelta(minutes=rng.randrange(120, 220))
+    add(t, hub, drop(), total * 0.96, "slow_collect")
     # Their innocent lookalikes.
+    organiser, t = rng.choice(people), day(9, 12)  # money for a school trip stays on the account
+    for payer in rng.sample([q for q in people if q != organiser], 11):
+        add(t, payer, organiser, 5_000)
+        t += timedelta(minutes=rng.randrange(10, 150))
+    t = day(10, 11)  # payroll: many large transfers within minutes, by day
+    for worker in rng.sample(people, 14):
+        add(t, "COMPANY", worker, rng.uniform(140_000, 420_000))
+        t += timedelta(minutes=rng.randrange(1, 6))
     for _ in range(5):  # rent paid hours after the salary
         p, t = rng.choice(people), day(9, 16)
         add(t, "EMPLOYER", p, 260_000)
