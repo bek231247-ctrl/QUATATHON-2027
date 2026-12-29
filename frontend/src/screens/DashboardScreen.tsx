@@ -1,12 +1,14 @@
 import { motion, useReducedMotion } from "framer-motion";
 import { useMemo, useState } from "react";
-import { Bar, BarChart, CartesianGrid, Cell, LabelList, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ChainDiagram } from "../components/ChainDiagram";
 import { NetworkMap } from "../components/NetworkMap";
-import { CountUp, CustomMark, RiskBadge } from "../components/ui";
+import type { RiskLevel, Transaction } from "../api/types";
+import { CountUp, CustomMark, LevelShape, RiskBadge } from "../components/ui";
 import { CHAIN_NAME, type CaseChain } from "../lib/case";
 import { clockTime, count, counted, dayMonth, duration, money, moneyShort, parseTime, plural } from "../lib/format";
 import { ALERT, lacksReasons, LEVEL, LEVELS, needsEthicsWarning } from "../lib/risk";
+import { schemeTotals, type SchemeId } from "../lib/schemes";
 import { useRoom } from "../state/CaseContext";
 
 const AXIS = { fill: "#aab8e0", fontSize: 14 };
@@ -19,8 +21,8 @@ export default function DashboardScreen() {
   const { summary, transactions, accounts } = c.data;
   const n = c.suspicious.length;
 
-  const levels = useMemo(
-    () => LEVELS.map((level) => ({ level, name: `${LEVEL[level].name}, ${LEVEL[level].range}`, count: transactions.filter((t) => t.level === level).length })),
+  const calm = useMemo(
+    () => LEVELS.filter((level) => level !== "high").map((level) => ({ level, count: transactions.filter((t) => t.level === level).length })),
     [transactions],
   );
   const hours = useMemo(() => {
@@ -73,27 +75,16 @@ export default function DashboardScreen() {
         </p>
       )}
 
+      {n > 0 && (
+        <Findings
+          suspicious={c.suspicious} calm={calm}
+          onScheme={(scheme) => showOperations({ level: "high", scheme })} onLevel={(level) => showOperations({ level })}
+        />
+      )}
+
       <Routes chains={c.chains} onTx={(id) => open({ kind: "tx", id })} onAccount={(id) => open({ kind: "account", id })} onReplay={replay} />
 
-      <div className="mt-5 grid gap-5 xl:grid-cols-[5fr_6fr_5fr]">
-        <section className="panel min-w-0 p-6">
-          <h2 className="text-3xl">Распределение риска</h2>
-          <p className="text-room-soft">Операции по уровням. Нажмите на столбец, чтобы открыть список.</p>
-          <div className="mt-3 h-[310px]">
-            <ResponsiveContainer>
-              <BarChart data={levels} layout="vertical" margin={{ left: 0, right: 56, top: 4, bottom: 4 }} barCategoryGap={18}>
-                <XAxis type="number" hide />
-                <YAxis type="category" dataKey="name" width={146} tick={{ ...AXIS, fill: "#f3f6ff", fontSize: 15 }} axisLine={false} tickLine={false} />
-                <Tooltip cursor={{ fill: "#1a2760" }} contentStyle={TIP} itemStyle={{ color: "#0a1130" }} formatter={(v) => [count(Number(v)), "Операций"]} />
-                <Bar dataKey="count" radius={[0, 4, 4, 0]} minPointSize={3} isAnimationActive={!still} className="cursor-pointer" onClick={(_, i) => showOperations({ level: levels[i].level })}>
-                  {levels.map((l) => <Cell key={l.level} fill={LEVEL[l.level].color} />)}
-                  <LabelList dataKey="count" position="right" fill="#f3f6ff" fontSize={20} fontWeight={700} formatter={(v) => count(Number(v))} />
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </section>
-
+      <div className="mt-5 grid gap-5 xl:grid-cols-[6fr_5fr]">
         <section className="panel min-w-0 p-6">
           <h2 className="text-3xl">Активность по часам</h2>
           <p className="flex flex-wrap gap-x-5 text-room-soft">
@@ -145,6 +136,41 @@ function Counter({ label, value, format, gold }: { label: string; value: number;
   );
 }
 
+function Findings({ suspicious, calm, onScheme, onLevel }: {
+  suspicious: Transaction[]; calm: { level: RiskLevel; count: number }[]; onScheme: (id: SchemeId) => void; onLevel: (level: RiskLevel) => void;
+}) {
+  const found = useMemo(() => schemeTotals(suspicious), [suspicious]);
+  return (
+    <section className="panel mt-5 p-6">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-8 gap-y-1">
+        <h2 className="text-3xl">Что нашли</h2>
+        <p className="flex flex-wrap gap-x-5 text-room-soft">
+          {calm.map((l) => (
+            <button key={l.level} type="button" className="inline-flex items-center gap-1.5 hover:text-white hover:underline" onClick={() => onLevel(l.level)}>
+              <LevelShape level={l.level} color={LEVEL[l.level].color} />{LEVEL[l.level].name} риск: {count(l.count)}
+            </button>
+          ))}
+        </p>
+      </div>
+      <ul className="mt-4 grid grid-cols-[repeat(auto-fit,minmax(178px,1fr))] gap-3 max-sm:grid-cols-1">
+        {found.map((s) => (
+          <li key={s.id}>
+            <button
+              type="button" onClick={() => onScheme(s.id)}
+              className="flex h-full w-full flex-col items-start rounded-xl bg-paper-dim px-4 py-3.5 text-left hover:bg-[#24347c] max-sm:grid max-sm:grid-cols-[52px_1fr] max-sm:gap-x-3"
+            >
+              <span className="font-display text-5xl font-extrabold leading-none text-high max-sm:row-span-3 max-sm:text-4xl">{count(s.count)}</span>
+              <b className="mt-2 text-lg leading-tight max-sm:mt-0">{s.name}</b>
+              <span className="mt-1 text-[15px] leading-snug text-room-soft">{s.about}</span>
+              {s.custom && <span className="mt-2"><CustomMark /></span>}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 function Routes({ chains, onTx, onAccount, onReplay }: {
   chains: CaseChain[]; onTx: (id: string) => void; onAccount: (id: string) => void; onReplay: (key: string) => void;
 }) {
@@ -154,7 +180,7 @@ function Routes({ chains, onTx, onAccount, onReplay }: {
     return <p className="mt-10 border-y border-room-line py-6 text-lg text-room-soft">Цепочек посредников в этом файле не найдено.</p>;
   }
   return (
-    <section className="panel mt-5 grid gap-x-6 gap-y-5 p-6 lg:grid-cols-[300px_minmax(0,1fr)]">
+    <section className="panel mt-5 grid gap-x-6 gap-y-5 p-6 max-sm:p-3 lg:grid-cols-[300px_minmax(0,1fr)]">
       <div>
         <h2 className="mb-3 text-2xl">Маршруты денег: {chains.length}</h2>
         <div className="scroll-dark max-h-[330px] overflow-y-auto max-lg:max-h-[190px]" role="group" aria-label="Найденные маршруты">
@@ -164,21 +190,21 @@ function Routes({ chains, onTx, onAccount, onReplay }: {
               className={`mb-1.5 grid w-full grid-cols-[1fr_auto] gap-x-3 rounded-xl px-3.5 py-2.5 text-left ${i === picked ? "bg-[#2b3d92]" : "hover:bg-paper-dim"}`}
             >
               <b>{CHAIN_NAME[r.kind]}</b>
-              <span className="font-bold text-money">{moneyShort(r.legs[r.legs.length - 1].amount)}</span>
+              <span className="font-bold text-money">{moneyShort(r.arrived)}</span>
               <small className="text-[15px] text-room-soft">{dayMonth(r.legs[0].timestamp)}, {clockTime(r.legs[0].timestamp)}</small>
               <small className="text-right text-[15px] text-room-soft">риск {r.score}</small>
             </button>
           ))}
         </div>
       </div>
-      <div className="min-w-0 rounded-2xl bg-room-deep p-6">
+      <div className="min-w-0 rounded-2xl bg-room-deep p-6 max-sm:p-3">
         <ChainDiagram chain={chain} onTx={onTx} onAccount={onAccount} />
         <div className="mt-5 flex flex-wrap items-center gap-x-8 gap-y-3">
-          <p className="min-w-[280px] max-w-[72ch] flex-1 text-lg">
+          <p className="min-w-[min(280px,100%)] max-w-[72ch] flex-1 text-lg">
             {story(chain)}{" "}
             {chain.legs.some((l) => l.reasons.some((r) => r.is_custom)) && <CustomMark />}
           </p>
-          <button type="button" className="btn ml-auto" onClick={() => onReplay(chain.key)}>Показать цепочку на графе</button>
+          <button type="button" className="btn ml-auto max-sm:w-full" onClick={() => onReplay(chain.key)}>Показать цепочку на графе</button>
         </div>
       </div>
     </section>
@@ -190,6 +216,11 @@ function story(r: CaseChain): string {
   const last = r.legs[r.legs.length - 1];
   const time = duration(r.duration);
   if (r.kind === "ring") return `За ${time} деньги прошли ${counted(r.stops.length, "счёт", "счёта", "счетов")} и вернулись на ${first.sender_account}. Вернулось ${money(last.amount)} из ${money(first.amount)}.`;
+  if (r.kind === "split") {
+    const hub = first.receiver_account;
+    const parts = r.legs.filter((l) => l.sender_account === hub).length;
+    return `${hub} получил ${money(first.amount)} и разделил на ${counted(parts, "счёт", "счёта", "счетов")}. За ${time} на ${last.receiver_account} снова собралось ${money(r.arrived)}.`;
+  }
   if (r.kind === "relay") return `Деньги дошли от ${first.sender_account} до ${last.receiver_account} за ${time} через ${counted(r.stops.length - 2, "посредника", "посредников", "посредников")}.`;
   return `${last.sender_account} получил ${counted(r.legs.length - 1, "перевод", "перевода", "переводов")} и за ${time} отправил ${money(last.amount)} на ${last.receiver_account} одной операцией.`;
 }

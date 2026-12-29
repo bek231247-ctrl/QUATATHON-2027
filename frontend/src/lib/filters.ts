@@ -1,9 +1,11 @@
 import type { RiskLevel, Transaction } from "../api/types";
 import { parseTime } from "./format";
+import { schemeOf, type SchemeId } from "./schemes";
 
 export interface Filters {
   search: string;
   level: RiskLevel | "all";
+  scheme: SchemeId | "";
   channel: string;
   city: string;
   min: string;
@@ -16,7 +18,7 @@ export interface Filters {
   marked: boolean;
 }
 export const NO_FILTERS: Filters = {
-  search: "", level: "all", channel: "", city: "", min: "", max: "", from: "", to: "",
+  search: "", level: "all", scheme: "", channel: "", city: "", min: "", max: "", from: "", to: "",
   hourFrom: 0, hourTo: 23, custom: false, marked: false,
 };
 export const SUSPICIOUS: Filters = { ...NO_FILTERS, level: "high" };
@@ -29,6 +31,7 @@ export function applyFilters(rows: Transaction[], f: Filters, marks: Set<string>
   const to = f.to ? Date.parse(f.to) + 86_400_000 : Infinity;
   return rows.filter((t) => {
     if (f.level !== "all" && t.level !== f.level) return false;
+    if (f.scheme && schemeOf(t) !== f.scheme) return false;
     if (f.channel && t.channel !== f.channel) return false;
     if (f.city && t.city !== f.city) return false;
     if (t.amount < min || t.amount > max) return false;

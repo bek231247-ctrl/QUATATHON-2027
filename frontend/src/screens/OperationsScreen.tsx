@@ -6,6 +6,7 @@ import { CustomMark, LevelShape, ScoreTile, Segmented } from "../components/ui";
 import { applyFilters, NO_FILTERS, SUSPICIOUS, type Filters } from "../lib/filters";
 import { channelName, count, dateTime, money, parseTime, plural } from "../lib/format";
 import { LEVEL, LEVELS, needsEthicsWarning } from "../lib/risk";
+import { SCHEMES, type SchemeId } from "../lib/schemes";
 import { REVIEW_STATUS_LABEL, useRoom } from "../state/CaseContext";
 
 const features = tableFeatures({ rowSortingFeature, sortedRowModel: createSortedRowModel() });
@@ -62,7 +63,7 @@ export function OperationsScreen() {
       </div>
       <FilterBar rows={rows} filters={filters} onChange={setFilters} marked={marks.size} />
 
-      <div className="paper panel min-h-0 flex-1 overflow-hidden">
+      <div className="paper panel min-h-0 flex-1 overflow-hidden max-md:min-h-[45vh]">
         {sorted.length ? (
           <div ref={scroller} className="scroll-dark h-full overflow-auto" role="table" aria-label="Операции" aria-rowcount={sorted.length + 1}>
             <div className={compact ? "min-w-[700px]" : "min-w-[960px]"}>
@@ -161,7 +162,8 @@ function FilterBar({ rows, filters: f, onChange, marked }: { rows: Transaction[]
   const { search, level, ...rest } = f;
   const { search: _s, level: _l, ...none } = NO_FILTERS;
   const active = Object.keys(rest).filter((k) => rest[k as keyof typeof rest] !== none[k as keyof typeof none]).length;
-  const [more, setMore] = useState(active > 0);
+  // On a phone the open panel would hide the list, so there the counter on the button has to do.
+  const [more, setMore] = useState(() => active > 0 && window.matchMedia("(min-width: 768px)").matches);
 
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
@@ -170,12 +172,18 @@ function FilterBar({ rows, filters: f, onChange, marked }: { rows: Transaction[]
           label="Уровень риска" value={level} onChange={(v) => set({ level: v })}
           options={[...LEVELS.map((l) => ({ value: l as Filters["level"], label: <><LevelShape level={l} color={level === l ? LEVEL[l].color : LEVEL[l].color} />{LEVEL[l].name}</> })), { value: "all" as const, label: "Все" }]}
         />
-        <input type="search" className="field w-[290px] shrink max-xl:w-[210px]" aria-label="Поиск" placeholder="Операция, счёт или причина" value={search} onChange={(e) => set({ search: e.target.value })} />
+        <input type="search" className="field w-[290px] shrink max-xl:w-[210px] max-md:w-full" aria-label="Поиск" placeholder="Операция, счёт или причина" value={search} onChange={(e) => set({ search: e.target.value })} />
         <button type="button" className="btn" aria-expanded={more} onClick={() => setMore(!more)}>Фильтры{active ? `: ${active}` : ""}</button>
         {(active > 0 || search) && <button type="button" className="textlink" onClick={() => onChange({ ...SUSPICIOUS, level })}>Сбросить</button>}
       </div>
       {more && (
-        <div className="flex flex-wrap items-end gap-x-4 gap-y-3 panel p-4">
+        <div className="flex flex-wrap items-end gap-x-4 gap-y-3 panel p-4 max-md:grid max-md:grid-cols-2 max-md:[&_.field]:w-full max-md:[&>label:first-child]:col-span-2">
+          <Labeled text="Схема">
+            <select className="field" value={f.scheme} onChange={(e) => set({ scheme: e.target.value as SchemeId | "" })}>
+              <option value="">Любая</option>
+              {SCHEMES.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </select>
+          </Labeled>
           <Labeled text="Канал">
             <select className="field" value={f.channel} onChange={(e) => set({ channel: e.target.value })}>
               <option value="">Любой</option>
@@ -211,8 +219,8 @@ function Labeled({ text, children }: { text: string; children: React.ReactNode }
 }
 function Check({ checked, onChange, children }: { checked: boolean; onChange: (v: boolean) => void; children: React.ReactNode }) {
   return (
-    <label className="flex min-h-10 cursor-pointer items-center gap-2 font-semibold">
-      <input type="checkbox" className="size-[18px] accent-[#45d0ea]" checked={checked} onChange={(e) => onChange(e.target.checked)} />{children}
+    <label className="flex min-h-10 cursor-pointer items-center gap-2 font-semibold max-md:col-span-2">
+      <input type="checkbox" className="size-[18px] shrink-0 accent-[#45d0ea]" checked={checked} onChange={(e) => onChange(e.target.checked)} />{children}
     </label>
   );
 }

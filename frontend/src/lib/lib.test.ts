@@ -11,6 +11,7 @@ import { applyFilters, NO_FILTERS } from "./filters";
 import { duration, parseTime, plural } from "./format";
 import { around, chainGraph, communityGraph } from "./network";
 import { needsEthicsWarning } from "./risk";
+import { schemeOf, schemeTotals } from "./schemes";
 
 const reply = toContract(mock);
 const c = openCase("demo", reply);
@@ -40,6 +41,25 @@ describe("contract", () => {
     expect(out.transactions[0].reasons[0].is_custom).toBe(true);
     expect(out.chains).toEqual([{ accounts: ["A", "B", "A"], transaction_ids: ["1", "2"], total_amount: 200 }]);
     expect(out.graph.edges).toHaveLength(2);
+  });
+  it("draws a sum that was split and gathered again as one route", () => {
+    const why = { code: "SPLIT_AND_MERGE", severity: "high", message: "HUB разделил сумму на 2 счёта, и она снова собралась у END" };
+    const leg = (id: string, time: string, from: string, to: string, amount: number) => ({
+      transaction_id: id, timestamp: `2026-11-05T${time}:00Z`, from_account: from, to_account: to, amount,
+      channel: "web", city: "Астана", sender_account_age_days: 5, risk_score: 84, risk_level: "high", reasons: [why],
+    });
+    const out = toContract({
+      transactions: [
+        leg("1", "10:00", "S", "HUB", 900), leg("2", "10:10", "HUB", "M1", 400), leg("3", "10:20", "HUB", "M2", 490),
+        leg("4", "10:30", "M1", "END", 390), leg("5", "10:40", "M2", "END", 480),
+      ],
+      accounts: ["S", "HUB", "M1", "M2", "END"].map((id) => ({ account_id: id, risk_score: 84, risk_level: "high", reasons: [why] })),
+    });
+    expect(out.transactions[0].reasons[0].is_custom).toBe(true);
+    const [route, ...rest] = openCase("split", out).chains;
+    expect(rest).toHaveLength(0);
+    expect(route).toMatchObject({ kind: "split", arrived: 870, stops: ["S", "HUB", "M1", "M2", "END"] });
+    expect(chainLayout(route).size).toBe(5);
   });
   it("refuses a reply without a score instead of showing zero", () => {
     const { risk_score: _, ...bad } = mock.transactions[0];
@@ -84,6 +104,15 @@ describe("screens' data", () => {
     const hours = new Set(f({ hourFrom: 22, hourTo: 3 }).map((t) => new Date(parseTime(t.timestamp)).getUTCHours()));
     expect([...hours].every((h) => h >= 22 || h <= 3)).toBe(true);
     expect(f({ custom: true }).length).toBeGreaterThan(0);
+  });
+  it("puts every flagged operation into exactly one scheme and opens that list", () => {
+    const totals = schemeTotals(c.suspicious);
+    expect(totals.reduce((sum, s) => sum + s.count, 0)).toBe(c.suspicious.length);
+    for (const s of totals) {
+      const rows = applyFilters(reply.transactions, { ...NO_FILTERS, level: "high", scheme: s.id }, none);
+      expect(rows).toHaveLength(s.count);
+      expect(rows.every((t) => schemeOf(t) === s.id)).toBe(true);
+    }
   });
   it("limits the graph by steps", () => {
     const one = around(c, "ACC0104", 1, false);

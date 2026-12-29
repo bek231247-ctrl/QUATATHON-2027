@@ -20,7 +20,7 @@ import {
   type Subject,
 } from "../state/CaseContext";
 import { ChainDiagram } from "./ChainDiagram";
-import { EthicsWarning, Gauge, ReasonList, RiskBadge, Segmented } from "./ui";
+import { EthicsWarning, ReasonList, RiskBadge, RiskScale, Segmented } from "./ui";
 
 const REVIEW_STATUSES: ReviewStatus[] = ["new", "in_review", "false_positive"];
 
@@ -63,8 +63,16 @@ export function CasePanel({ subject }: { subject: Subject }) {
         <p className="mt-6">По этой записи сервер не прислал данных.</p>
       ) : (
         <div key={id}>
-          <div className="mt-4 flex justify-center"><Gauge score={item.risk_score} level={item.level} /></div>
-          <div className="mt-5 grid grid-cols-2 gap-3">
+          <RiskScale score={item.risk_score} level={item.level} />
+
+          <h3 className="mb-2.5 mt-6 text-xl">Почему такая оценка</h3>
+          {needsEthicsWarning(item) && (
+            <div className="mb-3"><EthicsWarning>Высокий риск объяснён только городом, каналом или возрастом счёта. Не делайте вывод без признаков в самих операциях.</EthicsWarning></div>
+          )}
+          {lacksReasons(item) && <div className="mb-3"><EthicsWarning>Сервер поставил высокий риск без единой причины.</EthicsWarning></div>}
+          <ReasonList reasons={item.reasons} />
+
+          <div className="mt-5 grid grid-cols-[1.3fr_1fr] gap-3 max-sm:grid-cols-1">
             <button type="button" aria-pressed={marked} className={`btn ${marked ? "btn-done" : "btn-main"}`} onClick={() => toggleMark(id)}>
               {marked ? "Отмечено, снять" : "Отметить для проверки"}
             </button>
@@ -74,6 +82,7 @@ export function CasePanel({ subject }: { subject: Subject }) {
           <section className="mt-6 rounded-xl border border-rule bg-room-deep/50 p-4">
             <h3 className="mb-2 text-lg">Статус разбора</h3>
             <Segmented
+              fill
               label="Статус разбора"
               value={review.status}
               onChange={(status) => setReview(id, { status })}
@@ -90,13 +99,6 @@ export function CasePanel({ subject }: { subject: Subject }) {
               />
             </label>
           </section>
-
-          <h3 className="mb-2.5 mt-7 text-xl">Почему такая оценка</h3>
-          {needsEthicsWarning(item) && (
-            <div className="mb-3"><EthicsWarning>Высокий риск объяснён только городом, каналом или возрастом счёта. Не делайте вывод без признаков в самих операциях.</EthicsWarning></div>
-          )}
-          {lacksReasons(item) && <div className="mb-3"><EthicsWarning>Сервер поставил высокий риск без единой причины.</EthicsWarning></div>}
-          <ReasonList reasons={item.reasons} />
 
           {ownerCommunity && (
             <div className="mt-5 flex items-center justify-between gap-3 rounded-xl border border-rule bg-room-deep/50 px-3.5 py-2.5">

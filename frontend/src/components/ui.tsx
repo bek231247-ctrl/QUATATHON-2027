@@ -97,51 +97,42 @@ export function CountUp({ value, format }: { value: number; format: (n: number) 
   );
 }
 
-const CX = 100;
-const CY = 96;
-const R = 80;
-const at = (score: number, r: number) => {
-  const a = Math.PI * (1 - score / 100);
-  return `${CX + r * Math.cos(a)} ${CY - r * Math.sin(a)}`;
-};
-const arc = (from: number, to: number) => `M${at(from, R)}A${R} ${R} 0 0 1 ${at(to, R)}`;
 const integer = (n: number) => String(n);
 
-export function Gauge({ score, level }: { score: number; level: RiskLevel }) {
+/** The score on its 0–100 scale, with the limits of the levels marked. Short, so the reasons stay in view. */
+export function RiskScale({ score, level }: { score: number; level: RiskLevel }) {
+  const { color, name } = LEVEL[level];
   return (
-    <figure className="relative w-[250px]" aria-label={`Риск ${score} из 100, ${LEVEL[level].name.toLowerCase()}`}>
-      <svg viewBox="0 0 200 116" className="block w-full" aria-hidden="true">
-        <path d={arc(0, 100)} fill="none" stroke="#26356f" strokeWidth="15" />
-        {score > 0 && (
-          <motion.path
-            d={arc(0, score)} fill="none" stroke={LEVEL[level].color} strokeWidth="15"
-            initial={{ pathLength: 0 }} animate={{ pathLength: 1 }} transition={{ duration: 1, ease: [0.2, 0.7, 0.2, 1] }}
-          />
-        )}
-        {[40, 70].map((t) => (
-          <g key={t}>
-            <path d={`M${at(t, R - 10)}L${at(t, R + 10)}`} stroke="#101a44" strokeWidth="3" />
-            <text x={at(t, R + 16).split(" ")[0]} y={Number(at(t, R + 16).split(" ")[1]) + 3} textAnchor="middle" fontSize="11" fontWeight="600" fill="#aab8e0">{t}</text>
-          </g>
-        ))}
-      </svg>
-      <div className="absolute inset-x-0 bottom-0 text-center" style={{ color: LEVEL[level].color }}>
-        <div className="font-display text-6xl font-extrabold leading-none"><CountUp value={score} format={integer} /></div>
-        <div className="mt-0.5 inline-flex items-center gap-1.5 font-semibold"><LevelShape level={level} /> {LEVEL[level].name} риск</div>
+    <figure className="mt-4" aria-label={`Риск ${score} из 100, ${name.toLowerCase()}`}>
+      <div className="flex items-end gap-3" style={{ color }}>
+        <span className="font-display text-6xl font-extrabold leading-[.85]"><CountUp value={score} format={integer} /></span>
+        <span className="inline-flex items-center gap-1.5 text-lg font-semibold leading-none"><LevelShape level={level} /> {name} риск</span>
+      </div>
+      <div className="relative mt-3 h-2.5 overflow-hidden rounded-full bg-[#26356f]" aria-hidden="true">
+        <motion.div
+          className="h-full rounded-full" style={{ background: color }}
+          initial={{ width: 0 }} animate={{ width: `${score}%` }} transition={{ duration: 0.9, ease: [0.2, 0.7, 0.2, 1] }}
+        />
+        {[40, 70].map((t) => <i key={t} className="absolute inset-y-0 w-[3px] -translate-x-1/2 bg-paper" style={{ left: `${t}%` }} />)}
+      </div>
+      <div className="relative mt-1 h-5 text-sm text-ink-soft" aria-hidden="true">
+        {[40, 70].map((t) => <span key={t} className="absolute -translate-x-1/2" style={{ left: `${t}%` }}>{t}</span>)}
       </div>
     </figure>
   );
 }
 
-export function Segmented<T extends string | number>({ label, value, options, onChange }: {
+export function Segmented<T extends string | number>({ label, value, options, onChange, fill }: {
+  /** Stretch over the full width with equal shares. */
+  fill?: boolean;
   label: string; value: T; options: { value: T; label: ReactNode }[]; onChange: (v: T) => void;
 }) {
   return (
-    <div role="group" aria-label={label} className={`inline-flex rounded-xl border border-room-line bg-room-deep p-1`}>
+    <div role="group" aria-label={label} className={`${fill ? "flex" : "inline-flex"} rounded-xl border border-room-line bg-room-deep p-1`}>
       {options.map((o) => (
         <button
           key={o.value} type="button" aria-pressed={o.value === value} onClick={() => onChange(o.value)}
-          className={`inline-flex min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-lg px-3 font-bold ${
+          className={`inline-flex min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-lg font-bold ${fill ? "flex-auto justify-center px-1.5 max-sm:text-[15px]" : "px-3 max-sm:px-1.5 max-sm:text-[15px]"} ${
             o.value === value ? "bg-[#2b3d92] text-white" : "text-room-soft hover:text-white"
           }`}
         >
