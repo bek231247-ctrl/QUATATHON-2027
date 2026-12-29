@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { communitiesFromTransactions, ContractError, toContract } from "../api/adapter";
 import { httpError } from "../api/client";
@@ -77,7 +77,8 @@ describe("csv check", () => {
     expect(r.ok && [r.checked.rows.length, r.checked.accounts, r.checked.total]).toEqual([1, 2, 49900]);
   });
   it("accepts the demo file and agrees with the server summary", () => {
-    const r = checkText(readFileSync("../contracts/sample_transactions.csv", "utf8"), file);
+    const demoPath = existsSync("../transactions.csv") ? "../transactions.csv" : "../contracts/sample_transactions.csv";
+    const r = checkText(readFileSync(demoPath, "utf8"), file);
     expect(r.ok && { transactions: r.checked.rows.length, accounts: r.checked.accounts, total_amount: r.checked.total }).toEqual(reply.summary);
   });
   it("names missing columns, bad rows and duplicates", () => {
@@ -121,7 +122,7 @@ describe("screens' data", () => {
     for (const l of one.links) expect(one.nodes.some((n) => n.id === l.from) && one.nodes.some((n) => n.id === l.to)).toBe(true);
   });
   it("recognises chain kinds and places every account", () => {
-    expect(new Set(c.chains.map((x) => x.kind))).toEqual(new Set(["ring", "relay", "collect"]));
+    expect(new Set(c.chains.map((x) => x.kind))).toEqual(new Set(["ring", "relay", "collect", "split"]));
     for (const chain of c.chains) {
       expect(chainLayout(chain).size).toBe(chain.stops.length);
       expect(chainGraph(c, chain).links.map((l) => l.step)).toEqual(chain.legs.map((_, i) => i));

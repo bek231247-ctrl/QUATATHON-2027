@@ -18,6 +18,10 @@ type State =
   | { step: "failed"; checked: CheckedFile; error: ApiError };
 
 const DEMO_NAME = "Демо-набор.csv";
+const DEMO_FILES = import.meta.glob<string>(
+  ["../../../transactions.csv", "../../../contracts/sample_transactions.csv"],
+  { query: "?raw", import: "default" },
+);
 const STAGES: { id: Stage; label: string }[] = [
   { id: "upload", label: "Отправляем файл" },
   { id: "score", label: "Сервер ищет признаки и считает риск" },
@@ -40,7 +44,16 @@ export function UploadScreen({ onReady }: { onReady: (name: string, data: Analyz
   }
   async function takeDemo() {
     setState({ step: "checking" });
-    const { default: csv } = await import("../../../contracts/sample_transactions.csv?raw");
+    const load = DEMO_FILES["../../../transactions.csv"] ?? DEMO_FILES["../../../contracts/sample_transactions.csv"];
+    if (!load) {
+      setState({
+        step: "invalid",
+        name: DEMO_NAME,
+        problem: { ok: false, title: "Демо-файл не найден", errors: ["Не удалось загрузить transactions.csv или contracts/sample_transactions.csv."], more: 0 },
+      });
+      return;
+    }
+    const csv = await load();
     await take(new File([csv], DEMO_NAME, { type: "text/csv" }));
   }
   async function run(checked: CheckedFile) {
